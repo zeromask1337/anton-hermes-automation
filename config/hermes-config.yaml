@@ -1,5 +1,5 @@
 # Seed for ./data/hermes/config.yaml (copied by scripts/init.sh only if missing).
 # Switch model without editing: docker compose exec gateway hermes model
 model:
-  default: "google/gemini-4-neon"
-  provider: "openrouter"
+  default: "deepseek-v4.1-flash"
+  provider: "opencode-go"
