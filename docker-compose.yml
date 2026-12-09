@@ -1,5 +1,6 @@
 # Hermes Agent, dockerized. Usage: scripts/init.sh, then docker compose up -d
 # Persistent state (sessions, memory, skills, config.yaml) lives in ./data/hermes.
+# Meeting recordings dropped by hand go in ./meetings (mounted at /opt/meetings).
 name: anton-hermes
 
 x-hermes: &hermes
@@ -13,6 +14,7 @@ x-hermes: &hermes
     HERMES_GID: ${HERMES_GID:-10000}
   volumes:
     - ./data/hermes:/opt/data
+    - ./meetings:/opt/meetings:ro
 
 services:
   gateway:

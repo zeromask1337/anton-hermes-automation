@@ -10,7 +10,7 @@ if [ ! -f .env ]; then
   echo "created .env (fill in API keys)"
 fi
 
-mkdir -p data/hermes
+mkdir -p data/hermes meetings
 if [ ! -f data/hermes/config.yaml ]; then
   cp config/hermes-config.yaml data/hermes/config.yaml
   echo "seeded data/hermes/config.yaml"
