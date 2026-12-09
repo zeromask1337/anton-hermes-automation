@@ -8,12 +8,12 @@ Dockerized [Hermes Agent](https://github.com/NousResearch/hermes-agent) for the 
 
 ```sh
 ./scripts/init.sh                     # creates .env (uid/gid of you) and data/hermes/config.yaml
-$EDITOR .env                          # OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
+$EDITOR .env                          # OPENCODE_GO_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
 docker compose up -d gateway          # Telegram gateway (long polling, no inbound ports)
 docker compose logs -f gateway
 ```
 
-Model: `google/gemini-4-neon` via OpenRouter, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
+Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
 Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
 
