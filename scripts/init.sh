@@ -10,10 +10,14 @@ if [ ! -f .env ]; then
   echo "created .env (fill in API keys)"
 fi
 
-mkdir -p data/hermes/skills meetings
+mkdir -p data/hermes/skills data/hermes/.config/himalaya meetings
 if [ ! -f data/hermes/config.yaml ]; then
   cp config/hermes-config.yaml data/hermes/config.yaml
   echo "seeded data/hermes/config.yaml"
+fi
+if [ ! -f data/hermes/.config/himalaya/config.toml ]; then
+  cp config/himalaya/config.example.toml data/hermes/.config/himalaya/config.toml
+  echo "seeded data/hermes/.config/himalaya/config.toml (edit the account)"
 fi
 for skill in skills/*/; do
   name="$(basename "$skill")"

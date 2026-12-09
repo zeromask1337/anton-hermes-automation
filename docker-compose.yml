@@ -4,7 +4,8 @@
 name: anton-hermes
 
 x-hermes: &hermes
-  image: nousresearch/hermes-agent:latest
+  build: .
+  image: anton-hermes:local
   restart: unless-stopped
   env_file:
     - path: ./.env

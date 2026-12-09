@@ -1,0 +1,16 @@
+# Seed for ./data/hermes/.config/himalaya/config.toml (copied by scripts/init.sh only if missing).
+# Passwords come from env (GMAIL_APP_PASSWORD in .env), never from this file.
+mailbox.alias.inbox = "INBOX"
+
+[accounts.gmail]
+default = true
+email = "you@gmail.com"
+display-name = "Your Name"
+
+imap.server = "imaps://imap.gmail.com:993"
+imap.sasl.plain.username = "you@gmail.com"
+imap.sasl.plain.password.command = "printenv GMAIL_APP_PASSWORD"
+
+smtp.server = "smtps://smtp.gmail.com:465"
+smtp.sasl.plain.username = "you@gmail.com"
+smtp.sasl.plain.password.command = "printenv GMAIL_APP_PASSWORD"
