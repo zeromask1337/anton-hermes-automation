@@ -8,8 +8,9 @@ Dockerized [Hermes Agent](https://github.com/NousResearch/hermes-agent) for the 
 
 ```sh
 ./scripts/init.sh                     # creates .env (uid/gid of you) and data/hermes/config.yaml
-$EDITOR .env                          # OPENCODE_GO_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
-docker compose up -d gateway          # Telegram gateway (long polling, no inbound ports)
+$EDITOR .env                          # OPENCODE_GO_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, GMAIL_APP_PASSWORD
+$EDITOR data/hermes/.config/himalaya/config.toml   # set your Gmail address (seeded from config/himalaya/config.example.toml)
+docker compose up -d --build gateway  # Telegram gateway (long polling, no inbound ports); builds the image with himalaya
 docker compose logs -f gateway
 ```
 
@@ -25,8 +26,11 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 
 | Path | Purpose |
 | --- | --- |
-| `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `nousresearch/hermes-agent` |
+| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) |
+| `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `anton-hermes:local` built from `Dockerfile` |
 | `config/hermes-config.yaml` | seed config (model, provider) |
+| `config/himalaya/config.example.toml` | seed for the Gmail account used by himalaya. Seeded to `data/hermes/.config/himalaya/config.toml` |
+| `skills/himalaya-gmail/` | Hermes skill: read, search, draft and send Gmail through himalaya v3. Seeded to `data/hermes/skills/` |
 | `scripts/init.sh` | first-run setup: `.env`, `data/hermes`, seed config |
 | `data/hermes/` | Hermes state (sessions, memory, skills). Gitignored. Mounted at `/opt/data` |
 | `meetings/` | Meeting transcripts the client drops in by hand (text, no audio). Gitignored. Mounted read-only at `/opt/meetings` |
@@ -39,3 +43,5 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 - `data/` sits on a bind mount, so SQLite runs in journal mode `DELETE` (Hermes warns about this on Docker Desktop/OrbStack). Fine for one gateway.
 - Upstream image is large and pulled as-is. To build from source instead, use `build: https://github.com/NousResearch/hermes-agent.git` (15–45 min build).
 - Secrets only in `.env` or the Hermes UI, never in config files or chat.
+- Gmail via himalaya: test the account from the container with `docker compose run --rm --no-deps --user "$(id -u):$(id -g)" -e HOME=/opt/data --entrypoint himalaya gateway --account gmail envelope list`.
+- The bundled `himalaya` skill documents v1 commands. Use `himalaya-gmail` for this v3 setup.

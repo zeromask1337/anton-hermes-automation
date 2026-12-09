@@ -1,0 +1,20 @@
+# Upstream Hermes image plus the himalaya CLI used by the himalaya-gmail skill.
+FROM nousresearch/hermes-agent:latest
+
+ARG TARGETARCH
+ARG HIMALAYA_VERSION=v3.0.0
+ARG HIMALAYA_X86_64_SHA256=508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b
+ARG HIMALAYA_AARCH64_SHA256=2045bb610f8c6829866a5f89f5e0e91606c3612c66533ff93c7eebbf36c1815f
+
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+        amd64) arch=x86_64; sha="${HIMALAYA_X86_64_SHA256}" ;; \
+        arm64) arch=aarch64; sha="${HIMALAYA_AARCH64_SHA256}" ;; \
+        *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /tmp/himalaya.tgz \
+        "https://github.com/pimalaya/himalaya/releases/download/${HIMALAYA_VERSION}/himalaya.${arch}-linux.tgz"; \
+    echo "${sha}  /tmp/himalaya.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/himalaya.tgz -C /usr/local/bin himalaya; \
+    rm /tmp/himalaya.tgz; \
+    himalaya --version
