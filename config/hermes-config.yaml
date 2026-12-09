@@ -22,3 +22,9 @@ mcp_servers:
       BX24_WEBHOOK_URL: "${BX24_WEBHOOK_URL}"
       BX24_CONFIRM_DESTRUCTIVE: "true"
       BX24_AUDIT_LOG: "/opt/data/bitrix24-audit.jsonl"
+
+# Browser workspace served by the gateway.
+webapp:
+  enabled: true
+  host: "0.0.0.0"
+  port: 9120

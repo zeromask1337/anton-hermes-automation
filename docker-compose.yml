@@ -22,6 +22,8 @@ services:
     <<: *hermes
     container_name: hermes-gateway
     command: ["gateway", "run"]
+    ports:
+      - "127.0.0.1:9120:9120"
 
   # Opt-in web dashboard: docker compose --profile dashboard up -d dashboard
   # Needs HERMES_DASHBOARD_BASIC_AUTH_* in .env (image refuses unauthenticated non-loopback binds).

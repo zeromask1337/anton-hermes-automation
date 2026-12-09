@@ -23,6 +23,16 @@ Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compo
 
 Rotated tokens are written to `data/hermes/bitrix24-token.json`, so a restart keeps working. `init.sh` seeds `data/hermes/config.yaml` only when it is missing, so copy `config/hermes-config.yaml` over it after changing the MCP env. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
 
+Webapp (browser workspace, loopback only on port 9120):
+
+```sh
+docker compose exec gateway hermes webapp password --username hermes   # set once
+docker compose up -d gateway
+# open http://127.0.0.1:9120
+```
+
+The gateway serves it because `webapp.enabled` is set in `config/hermes-config.yaml`. The old dashboard on 9119 is deprecated.
+
 Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
 
 ```sh
