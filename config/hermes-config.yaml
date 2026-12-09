@@ -3,3 +3,28 @@
 model:
   default: "deepseek-v4.1-flash"
   provider: "opencode-go"
+
+# Bitrix24 via mcp-b24 (stdio, installed in the image). OAuth app credentials come from .env.
+# BX24_WEBHOOK_URL is the webhook fallback; BX24_MODE=oauth selects the app credentials.
+mcp_servers:
+  bitrix24:
+    command: "/opt/mcp-b24/node_modules/.bin/mcp-b24"
+    args: []
+    env:
+      BX24_MODE: "${BX24_MODE}"
+      BX24_DOMAIN: "${BX24_DOMAIN}"
+      BX24_CLIENT_ID: "${BX24_CLIENT_ID}"
+      BX24_CLIENT_SECRET: "${BX24_CLIENT_SECRET}"
+      BX24_REFRESH_TOKEN: "${BX24_REFRESH_TOKEN}"
+      BX24_ACCESS_TOKEN: "${BX24_ACCESS_TOKEN}"
+      BX24_OAUTH_SERVER: "${BX24_OAUTH_SERVER}"
+      BX24_TOKEN_FILE: "${BX24_TOKEN_FILE}"
+      BX24_WEBHOOK_URL: "${BX24_WEBHOOK_URL}"
+      BX24_CONFIRM_DESTRUCTIVE: "true"
+      BX24_AUDIT_LOG: "/opt/data/bitrix24-audit.jsonl"
+
+# Browser workspace served by the gateway.
+webapp:
+  enabled: true
+  host: "0.0.0.0"
+  port: 9120

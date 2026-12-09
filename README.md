@@ -16,6 +16,23 @@ docker compose logs -f gateway
 
 Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
+Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compose up -d --build gateway`.
+
+- OAuth app (used here): Developer resources → Other → Local application, full scopes, handler and install paths on any URL that returns 200. Open the app once from the portal, copy `AUTH_ID`/`REFRESH_ID` from the request into `BX24_ACCESS_TOKEN`/`BX24_REFRESH_TOKEN`, and set `BX24_CLIENT_ID`, `BX24_CLIENT_SECRET`, `BX24_DOMAIN`, `BX24_OAUTH_SERVER=https://<portal>`, `BX24_MODE=oauth`. `event.*` and `crm.automation.trigger.list` need this mode.
+- Webhook fallback: `BX24_MODE=webhook` plus `BX24_WEBHOOK_URL`.
+
+Rotated tokens are written to `data/hermes/bitrix24-token.json`, so a restart keeps working. `init.sh` seeds `data/hermes/config.yaml` only when it is missing, so copy `config/hermes-config.yaml` over it after changing the MCP env. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
+
+Webapp (browser workspace, loopback only on port 9120):
+
+```sh
+docker compose exec gateway hermes webapp password --username hermes   # set once
+docker compose up -d gateway
+# open http://127.0.0.1:9120
+```
+
+The gateway serves it because `webapp.enabled` is set in `config/hermes-config.yaml`. The old dashboard on 9119 is deprecated.
+
 Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
 
 ```sh
@@ -26,11 +43,13 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) |
+| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) and `mcp-b24`, patched by `scripts/patch-mcp-b24.mjs` |
+| `scripts/patch-mcp-b24.mjs` | Fixes mcp-b24 0.4.0 request mappings (user.add, sonet_group.create, calendar events/sections, disk storage list, crm.stagehistory.list) at image build |
 | `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `anton-hermes:local` built from `Dockerfile` |
 | `config/hermes-config.yaml` | seed config (model, provider) |
 | `config/himalaya/config.example.toml` | seed for the Gmail account used by himalaya. Seeded to `data/hermes/.config/himalaya/config.toml` |
 | `skills/himalaya-gmail/` | Hermes skill: read, search, draft and send Gmail through himalaya v3. Seeded to `data/hermes/skills/` |
+| `skills/bitrix24-mcp/` | Hermes skill: Bitrix24 CRM, tasks, chats and staff through the mcp-b24 MCP server (`mcp_servers.bitrix24` in `config/hermes-config.yaml`) |
 | `scripts/init.sh` | first-run setup: `.env`, `data/hermes`, seed config |
 | `data/hermes/` | Hermes state (sessions, memory, skills). Gitignored. Mounted at `/opt/data` |
 | `meetings/` | Meeting transcripts the client drops in by hand (text, no audio). Gitignored. Mounted read-only at `/opt/meetings` |
