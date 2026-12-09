@@ -26,15 +26,14 @@ Find the exact action names and params in the tool schema, or with `bx24_call` o
 
 ## Known issues (mcp-b24 0.4.0)
 
-These actions send the wrong REST method or params. Use `bx24_call` instead:
+The image patches mcp-b24's request mappings (`scripts/patch-mcp-b24.mjs`): user.add, sonet_group.create, calendar.event.add/update/get, calendar.section.add, disk.storage.getlist and crm.stagehistory.list now send the right methods and flat params. Use the tools normally.
 
-- `bx24_users` add: `user.add` with flat params (NAME, LAST_NAME, EMAIL, UF_DEPARTMENT).
-- `bx24_projects` create: `sonet_group.create` with flat fields (NAME, DESCRIPTION, PROJECT, VISIBLE).
-- `bx24_calendar` event_add and event_list: `calendar.event.add` and `calendar.event.get`. `event_get_nearest` works as-is.
-- `bx24_disk` storage_list: `disk.storage.getlist`. `storage_getTypes` and `storage_getChildren` work as-is.
-- `bx24_crm_stagehistory` list: `crm.stagehistory.list` with `entityTypeId` and `entityId`. The tool cannot send those params.
+Not available on this portal or with webhook auth:
 
-Unusable on this portal or with webhook auth: `bx24_crm_tracking` (crm.tracking.* returns 404), `bx24_conf` (im.conference.* returns 404), `bx24_events` (event.* rejects webhook auth; needs an OAuth app), `bx24_crm_automation` (crm.automation.* needs an app context). `bx24_crm_products` works through `catalog_fields`; there is no trade catalog yet, so product_list needs an existing iblock.
+- `bx24_crm_tracking`: every `crm.tracking.*` method returns 404 on this portal.
+- `bx24_conf`: `im.conference.*` returns 404.
+- `bx24_crm_automation`: `crm.automation.*` returns 404 (also when called with an OAuth token).
+- `bx24_events`: `event.*` rejects both webhook and user-OAuth auth (`WRONG_AUTH_TYPE`). It needs an installed OAuth app, which requires a public install handler.
 
 Bitrix caps e-mail invitations at about 30 per day. `user.add` above that returns "maximum number of invitations".
 

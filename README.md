@@ -28,7 +28,8 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) |
+| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) and `mcp-b24`, patched by `scripts/patch-mcp-b24.mjs` |
+| `scripts/patch-mcp-b24.mjs` | Fixes mcp-b24 0.4.0 request mappings (user.add, sonet_group.create, calendar events/sections, disk storage list, crm.stagehistory.list) at image build |
 | `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `anton-hermes:local` built from `Dockerfile` |
 | `config/hermes-config.yaml` | seed config (model, provider) |
 | `config/himalaya/config.example.toml` | seed for the Gmail account used by himalaya. Seeded to `data/hermes/.config/himalaya/config.toml` |

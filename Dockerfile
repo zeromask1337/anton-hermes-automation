@@ -21,3 +21,7 @@ RUN set -eux; \
     himalaya --version; \
     npm install --prefix /opt/mcp-b24 --omit=dev "mcp-b24@${MCP_B24_VERSION}"; \
     test -x /opt/mcp-b24/node_modules/.bin/mcp-b24
+
+# Fix wrong REST mappings in mcp-b24 0.4.0 (see scripts/patch-mcp-b24.mjs).
+COPY scripts/patch-mcp-b24.mjs /tmp/patch-mcp-b24.mjs
+RUN node /tmp/patch-mcp-b24.mjs && rm /tmp/patch-mcp-b24.mjs
