@@ -1,7 +1,8 @@
-# Upstream Hermes image plus the himalaya CLI used by the himalaya-gmail skill.
+# Upstream Hermes image plus the himalaya CLI (himalaya-gmail skill) and the mcp-b24 Bitrix24 MCP server.
 FROM nousresearch/hermes-agent:latest
 
 ARG TARGETARCH
+ARG MCP_B24_VERSION=0.4.0
 ARG HIMALAYA_VERSION=v3.0.0
 ARG HIMALAYA_X86_64_SHA256=508514408465f03578b36d2c57e7ad5bbcfd023193931d7524a3a36664a2128b
 ARG HIMALAYA_AARCH64_SHA256=2045bb610f8c6829866a5f89f5e0e91606c3612c66533ff93c7eebbf36c1815f
@@ -17,4 +18,6 @@ RUN set -eux; \
     echo "${sha}  /tmp/himalaya.tgz" | sha256sum -c -; \
     tar -xzf /tmp/himalaya.tgz -C /usr/local/bin himalaya; \
     rm /tmp/himalaya.tgz; \
-    himalaya --version
+    himalaya --version; \
+    npm install --prefix /opt/mcp-b24 --omit=dev "mcp-b24@${MCP_B24_VERSION}"; \
+    test -x /opt/mcp-b24/node_modules/.bin/mcp-b24

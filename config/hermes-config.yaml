@@ -3,3 +3,13 @@
 model:
   default: "deepseek-v4.1-flash"
   provider: "opencode-go"
+
+# Bitrix24 via mcp-b24 (stdio, installed in the image). Webhook URL comes from BX24_WEBHOOK_URL in .env.
+mcp_servers:
+  bitrix24:
+    command: "/opt/mcp-b24/node_modules/.bin/mcp-b24"
+    args: []
+    env:
+      BX24_WEBHOOK_URL: "${BX24_WEBHOOK_URL}"
+      BX24_CONFIRM_DESTRUCTIVE: "true"
+      BX24_AUDIT_LOG: "/opt/data/bitrix24-audit.jsonl"
