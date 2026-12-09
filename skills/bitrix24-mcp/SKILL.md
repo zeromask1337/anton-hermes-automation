@@ -24,6 +24,20 @@ The `bitrix24` MCP server runs over stdio (`mcp-b24` in the image) and calls the
 
 Find the exact action names and params in the tool schema, or with `bx24_call` on the REST method. Do not guess action names.
 
+## Known issues (mcp-b24 0.4.0)
+
+These actions send the wrong REST method or params. Use `bx24_call` instead:
+
+- `bx24_users` add: `user.add` with flat params (NAME, LAST_NAME, EMAIL, UF_DEPARTMENT).
+- `bx24_projects` create: `sonet_group.create` with flat fields (NAME, DESCRIPTION, PROJECT, VISIBLE).
+- `bx24_calendar` event_add and event_list: `calendar.event.add` and `calendar.event.get`. `event_get_nearest` works as-is.
+- `bx24_disk` storage_list: `disk.storage.getlist`. `storage_getTypes` and `storage_getChildren` work as-is.
+- `bx24_crm_stagehistory` list: `crm.stagehistory.list` with `entityTypeId` and `entityId`. The tool cannot send those params.
+
+Unusable on this portal or with webhook auth: `bx24_crm_tracking` (crm.tracking.* returns 404), `bx24_conf` (im.conference.* returns 404), `bx24_events` (event.* rejects webhook auth; needs an OAuth app), `bx24_crm_automation` (crm.automation.* needs an app context). `bx24_crm_products` works through `catalog_fields`; there is no trade catalog yet, so product_list needs an existing iblock.
+
+Bitrix caps e-mail invitations at about 30 per day. `user.add` above that returns "maximum number of invitations".
+
 ## Rules
 
 - Destructive actions (delete, remove, complete, close, cancel, kick and similar) return `requiresConfirmation` unless `confirm: true` is passed. `BX24_CONFIRM_DESTRUCTIVE=true` enforces this. Show the user the preview and act only after an explicit yes for that exact action.
