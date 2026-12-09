@@ -30,6 +30,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 | `scripts/init.sh` | first-run setup: `.env`, `data/hermes`, seed config |
 | `data/hermes/` | Hermes state (sessions, memory, skills). Gitignored. Mounted at `/opt/data` |
 | `meetings/` | Meeting transcripts the client drops in by hand (text, no audio). Gitignored. Mounted read-only at `/opt/meetings` |
+| `skills/meeting-transcripts/` | Hermes skill: finds and reads transcripts in `/opt/meetings` as context. Seeded to `data/hermes/skills/` by `init.sh` if absent |
 | `.env` | secrets. Gitignored. Template: `.env.example` |
 
 ## Notes
