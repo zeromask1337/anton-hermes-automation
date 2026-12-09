@@ -2,4 +2,38 @@
 
 # anton-hermes-automation
 
-Created in [T3 Code](https://t3.codes).
+Dockerized [Hermes Agent](https://github.com/NousResearch/hermes-agent) for the Bitrix24 / Telegram / meetings automation project. Created in [T3 Code](https://t3.codes).
+
+## Quick start
+
+```sh
+./scripts/init.sh                     # creates .env (uid/gid of you) and data/hermes/config.yaml
+$EDITOR .env                          # OPENROUTER_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS
+docker compose up -d gateway          # Telegram gateway (long polling, no inbound ports)
+docker compose logs -f gateway
+```
+
+Model: `google/gemini-4-neon` via OpenRouter, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
+
+Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
+
+```sh
+docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
+```
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `nousresearch/hermes-agent` |
+| `config/hermes-config.yaml` | seed config (model, provider) |
+| `scripts/init.sh` | first-run setup: `.env`, `data/hermes`, seed config |
+| `data/hermes/` | Hermes state (sessions, memory, skills). Gitignored. Mounted at `/opt/data` |
+| `.env` | secrets. Gitignored. Template: `.env.example` |
+
+## Notes
+
+- Container runs as your host uid/gid, so files under `data/hermes` stay editable from the host.
+- `data/` sits on a bind mount, so SQLite runs in journal mode `DELETE` (Hermes warns about this on Docker Desktop/OrbStack). Fine for one gateway.
+- Upstream image is large and pulled as-is. To build from source instead, use `build: https://github.com/NousResearch/hermes-agent.git` (15–45 min build).
+- Secrets only in `.env` or the Hermes UI, never in config files or chat.

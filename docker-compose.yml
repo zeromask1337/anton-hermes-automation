@@ -1,0 +1,38 @@
+# Hermes Agent, dockerized. Usage: scripts/init.sh, then docker compose up -d
+# Persistent state (sessions, memory, skills, config.yaml) lives in ./data/hermes.
+name: anton-hermes
+
+x-hermes: &hermes
+  image: nousresearch/hermes-agent:latest
+  restart: unless-stopped
+  env_file:
+    - path: ./.env
+      required: false
+  environment:
+    HERMES_UID: ${HERMES_UID:-10000}
+    HERMES_GID: ${HERMES_GID:-10000}
+  volumes:
+    - ./data/hermes:/opt/data
+
+services:
+  gateway:
+    <<: *hermes
+    container_name: hermes-gateway
+    command: ["gateway", "run"]
+
+  # Opt-in web dashboard: docker compose --profile dashboard up -d dashboard
+  # Needs HERMES_DASHBOARD_BASIC_AUTH_* in .env (image refuses unauthenticated non-loopback binds).
+  # Published on 127.0.0.1 only; reach it remotely via ssh -L 9119:localhost:9119.
+  dashboard:
+    <<: *hermes
+    container_name: hermes-dashboard
+    profiles: ["dashboard"]
+    environment:
+      HERMES_UID: ${HERMES_UID:-10000}
+      HERMES_GID: ${HERMES_GID:-10000}
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${HERMES_DASHBOARD_BASIC_AUTH_USERNAME:-}
+      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:-}
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${HERMES_DASHBOARD_BASIC_AUTH_SECRET:-}
+    ports:
+      - "127.0.0.1:9119:9119"
+    command: ["dashboard", "--host", "0.0.0.0", "--no-open"]
