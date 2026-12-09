@@ -16,7 +16,12 @@ docker compose logs -f gateway
 
 Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
-Bitrix24 (mcp-b24 over stdio): create an incoming webhook on the portal (Developer resources → Other → Incoming webhook, full scopes), put its URL in `.env` as `BX24_WEBHOOK_URL`, then `docker compose up -d --build gateway`. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
+Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compose up -d --build gateway`.
+
+- OAuth app (used here): Developer resources → Other → Local application, full scopes, handler and install paths on any URL that returns 200. Open the app once from the portal, copy `AUTH_ID`/`REFRESH_ID` from the request into `BX24_ACCESS_TOKEN`/`BX24_REFRESH_TOKEN`, and set `BX24_CLIENT_ID`, `BX24_CLIENT_SECRET`, `BX24_DOMAIN`, `BX24_OAUTH_SERVER=https://<portal>`, `BX24_MODE=oauth`. `event.*` and `crm.automation.trigger.list` need this mode.
+- Webhook fallback: `BX24_MODE=webhook` plus `BX24_WEBHOOK_URL`.
+
+Rotated tokens are written to `data/hermes/bitrix24-token.json`, so a restart keeps working. `init.sh` seeds `data/hermes/config.yaml` only when it is missing, so copy `config/hermes-config.yaml` over it after changing the MCP env. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
 
 Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
 
