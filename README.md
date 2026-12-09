@@ -16,6 +16,8 @@ docker compose logs -f gateway
 
 Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
+Bitrix24 (mcp-b24 over stdio): create an incoming webhook on the portal (Developer resources → Other → Incoming webhook, full scopes), put its URL in `.env` as `BX24_WEBHOOK_URL`, then `docker compose up -d --build gateway`. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
+
 Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.env`):
 
 ```sh
@@ -31,6 +33,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 | `config/hermes-config.yaml` | seed config (model, provider) |
 | `config/himalaya/config.example.toml` | seed for the Gmail account used by himalaya. Seeded to `data/hermes/.config/himalaya/config.toml` |
 | `skills/himalaya-gmail/` | Hermes skill: read, search, draft and send Gmail through himalaya v3. Seeded to `data/hermes/skills/` |
+| `skills/bitrix24-mcp/` | Hermes skill: Bitrix24 CRM, tasks, chats and staff through the mcp-b24 MCP server (`mcp_servers.bitrix24` in `config/hermes-config.yaml`) |
 | `scripts/init.sh` | first-run setup: `.env`, `data/hermes`, seed config |
 | `data/hermes/` | Hermes state (sessions, memory, skills). Gitignored. Mounted at `/opt/data` |
 | `meetings/` | Meeting transcripts the client drops in by hand (text, no audio). Gitignored. Mounted read-only at `/opt/meetings` |
