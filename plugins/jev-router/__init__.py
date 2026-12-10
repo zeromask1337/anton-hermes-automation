@@ -1,19 +1,25 @@
 """jev-router: Jev decides what each Telegram message is for, before the main LLM sees it.
 
-pre_llm_call   Jev routes the message and injects a routing hint, or an approved/rejected draft.
-post_llm_call  Keeps the assistant's draft as pending for the user to approve.
-pre_tool_call  Gates Bitrix24 writes and email sends (native approval prompt, or approved draft).
-post_tool_call Records reads (for duplicate checks) and writes (audit log).
+post_gateway_admission  Jev routes; a plain task-list read is answered here with no LLM call.
+pre_llm_call            Jev routing hint, or an approved/rejected draft, for the agent turn.
+post_llm_call           Keeps the assistant's draft as pending for the user to approve.
+pre_tool_call           Gates Bitrix24 writes and email sends (native approval prompt, or approved draft).
+post_tool_call          Records reads (for duplicate checks) and writes (audit log).
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import time
 from typing import Any, Optional
 
-from . import jev, policy
+from . import direct, jev, policy
 
 logger = logging.getLogger(__name__)
+
+DECISION_TTL_SECS = 120
+_decisions: dict[str, tuple[float, jev.Decision]] = {}
 
 ROUTE_HINTS = {
     "direct_bitrix_read":
@@ -53,13 +59,48 @@ def _route_hint(decision: jev.Decision) -> Optional[str]:
     return template.format(source=decision.source, missing=missing)
 
 
+def _decide(sender: str, message: str, pending: Optional[str], history: list[str]) -> jev.Decision:
+    now = time.time()
+    key = hashlib.sha256(f"{sender}\n{pending or ''}\n{message}".encode("utf-8")).hexdigest()
+    cached = _decisions.get(key)
+    if cached and now - cached[0] < DECISION_TTL_SECS:
+        return cached[1]
+    for stale in [k for k, (ts, _) in _decisions.items() if now - ts >= DECISION_TTL_SECS]:
+        _decisions.pop(stale, None)
+    decision = jev.decide(message, pending, history)
+    _decisions[key] = (now, decision)
+    logger.info(
+        "jev-router route=%s p=%.2f inj=%.2f draft=%s(%.2f) source=%s missing=%s error=%s",
+        decision.route, decision.route_p, decision.injection_p, decision.draft, decision.draft_p,
+        decision.source, ",".join(decision.missing) or "-", decision.error or "-",
+    )
+    return decision
+
+
+def on_post_gateway_admission(text: str = "", source: Any = None, session_key: str = "",
+                              **_: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    sender = str((source or {}).get("user_id") or "default") if isinstance(source, dict) else "default"
+    decision = _decide(sender, text, policy.pending_draft(sender), [])
+    if decision.route != "direct_bitrix_read" or decision.route_p < jev.ROUTE_THRESHOLD:
+        return None
+    if decision.injection_p >= jev.DECISION_THRESHOLD or not direct.is_task_list(text):
+        return None
+    reply = direct.task_list_reply()
+    if not reply:
+        return None
+    policy.audit({"session": session_key, "op": "direct_task_list", "outcome": "ok"})
+    return {"action": "handled", "reply": reply}
+
+
 def on_pre_llm_call(user_message: str = "", session_id: str = "", sender_id: str = "",
                     conversation_history: Any = None, **_: Any) -> Optional[dict[str, Any]]:
     if not isinstance(user_message, str) or not user_message.strip():
         return None
     sender = str(sender_id or "default")
     pending = policy.pending_draft(sender)
-    decision = jev.decide(user_message, pending, _recent(conversation_history))
+    decision = _decide(sender, user_message, pending, _recent(conversation_history))
     injected = decision.injection_p >= jev.DECISION_THRESHOLD
     current = policy.start_turn(session_id, sender, decision.route, injected)
     current["edit"] = bool(pending) and decision.draft == "edit"
@@ -113,6 +154,7 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
 
 
 def register(ctx: Any) -> None:
+    ctx.register_hook("post_gateway_admission", on_post_gateway_admission)
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("post_llm_call", on_post_llm_call)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)

@@ -3,6 +3,7 @@ version: "0.1.0"
 description: "Jev (System One) triage before every turn: route, prompt-injection check, draft approve/reject/edit. Gates Bitrix24 writes and email sends behind approval."
 author: "anton-hermes-automation"
 provides_hooks:
+  - post_gateway_admission
   - pre_llm_call
   - post_llm_call
   - pre_tool_call

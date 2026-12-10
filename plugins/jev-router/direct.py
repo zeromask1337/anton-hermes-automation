@@ -1,0 +1,88 @@
+"""Zero-LLM Bitrix24 read for plain task lists: Jev says read, code answers.
+
+Only the unfiltered "show tasks" shape is handled here. Anything personal, dated, project-scoped
+or about other entities returns None and goes to the agent as before.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+TOOL = "mcp__bitrix24__bx24_call"
+LIMIT = 10
+TASK_WORD = re.compile(r"задач|task", re.IGNORECASE)
+EXCLUDED = re.compile(
+    r"\bмо[иеёюя]\b|\bмне\b|у меня|\bmy\b|\bmine\b|\bfor me\b|просроч|overdue|"
+    r"проект|project|групп|group|сделк|deal|лид|lead|контакт|contact|компан|company|"
+    r"сотрудн|employee|сегодня|завтра|недел|месяц|дедлайн|deadline|\bза\b|\bпо\b|"
+    r"созда|добав|поставь|удали|измени|обнови|\bcreate\b|\bdelete\b|\bupdate\b|\badd\b|\bassign\b",
+    re.IGNORECASE,
+)
+STATUS = {
+    "1": "новая", "2": "ждёт выполнения", "3": "выполняется", "4": "ждёт контроля",
+    "5": "завершена", "6": "отложена",
+}
+_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jev-direct")
+
+
+def is_task_list(message: str) -> bool:
+    text = message.strip()
+    return len(text) <= 160 and bool(TASK_WORD.search(text)) and not EXCLUDED.search(text)
+
+
+def _dispatch(args: dict[str, Any]) -> Optional[dict[str, Any]]:
+    from tools.registry import registry
+
+    try:
+        raw = _pool.submit(registry.dispatch, TOOL, args).result(timeout=30)
+    except Exception:
+        logger.warning("jev-router: direct dispatch failed", exc_info=True)
+        return None
+    if isinstance(raw, dict):
+        return raw
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _deadline(value: Any) -> str:
+    try:
+        return "до " + datetime.fromisoformat(str(value)).strftime("%d.%m.%Y")
+    except ValueError:
+        return "без срока"
+
+
+def task_list_reply() -> Optional[str]:
+    payload = _dispatch({
+        "method": "tasks.task.list",
+        "params": {
+            "select": ["ID", "TITLE", "DEADLINE", "STATUS", "RESPONSIBLE_ID"],
+            "order": {"ID": "DESC"},
+            "start": 0,
+        },
+    })
+    if not payload or payload.get("error"):
+        return None
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+    tasks = result.get("tasks") if isinstance(result, dict) else None
+    if not isinstance(tasks, list):
+        return None
+
+    total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
+    lines = [f"Задачи в Битрикс24 (показаны {min(LIMIT, len(tasks))} из {total}):"]
+    for task in tasks[:LIMIT]:
+        responsible = (task.get("responsible") or {}).get("name") or "без ответственного"
+        status = STATUS.get(str(task.get("status")), "статус " + str(task.get("status")))
+        lines.append(
+            f"#{task.get('id')} {task.get('title')} — {responsible} — "
+            f"{_deadline(task.get('deadline'))} — {status}"
+        )
+    return "\n".join(lines)
