@@ -51,11 +51,12 @@ class Op:
 
 def classify(tool: str, args: Any) -> Optional[Op]:
     args = args if isinstance(args, dict) else {}
-    if tool == "terminal":
+    name = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
+    if name == "terminal":
         command = str(args.get("command") or "")
         return Op("write", "email send", "email") if EMAIL_SEND.search(command) else None
 
-    if tool == "bx24_call":
+    if name == "bx24_call":
         method = str(args.get("method") or "").strip()
         if not method:
             return Op("write", "bx24_call", "bx24_call")
@@ -63,13 +64,13 @@ def classify(tool: str, args: Any) -> Optional[Op]:
         kind = "read" if last.lower().startswith(READ_METHOD_PREFIXES) else "write"
         return Op(kind, method, f"bx24_call:{prefix}", create=last.lower().startswith("add"))
 
-    if tool.startswith("bx24_"):
+    if name.startswith("bx24_"):
         action = str(args.get("action") or "").strip().lower()
         if not action:
-            kind = "read" if tool in NO_ARG_READS else "write"
-            return Op(kind, tool, tool)
+            kind = "read" if name in NO_ARG_READS else "write"
+            return Op(kind, name, name)
         kind = "read" if action in READ_ACTIONS else "write"
-        return Op(kind, f"{tool[len('bx24_'):]}.{action}", tool, create=action in CREATE_ACTIONS)
+        return Op(kind, f"{name[len('bx24_'):]}.{action}", name, create=action in CREATE_ACTIONS)
 
     return None
 
