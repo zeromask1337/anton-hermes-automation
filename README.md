@@ -16,6 +16,8 @@ docker compose logs -f gateway
 
 Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
+Jev routing (`plugins/jev-router`, needs `TYPESAFE_API_KEY`): Jev sees every message before the LLM and picks a route (Bitrix read, source search, task draft, digest, or plain chat). It also checks for prompt injection and handles draft approve/reject/edit by chat reply. Bitrix writes, deletes and `himalaya ... send` need approval: an approved draft runs without a second prompt, otherwise Hermes asks. Creates need a read of the same entity first. Audit log: `data/hermes/jev/audit.jsonl`. If Jev is down, the message runs as plain chat and writes still need approval.
+
 Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compose up -d --build gateway`.
 
 - OAuth app (used here): Developer resources → Other → Local application, full scopes, handler and install paths on any URL that returns 200. Open the app once from the portal, copy `AUTH_ID`/`REFRESH_ID` from the request into `BX24_ACCESS_TOKEN`/`BX24_REFRESH_TOKEN`, and set `BX24_CLIENT_ID`, `BX24_CLIENT_SECRET`, `BX24_DOMAIN`, `BX24_OAUTH_SERVER=https://<portal>`, `BX24_MODE=oauth`. `event.*` and `crm.automation.trigger.list` need this mode.
@@ -45,6 +47,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 | --- | --- |
 | `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) and `mcp-b24`, patched by `scripts/patch-mcp-b24.mjs` |
 | `scripts/patch-mcp-b24.mjs` | Fixes mcp-b24 0.4.0 request mappings (user.add, sonet_group.create, calendar events/sections, disk storage list, crm.stagehistory.list) at image build |
+| `plugins/jev-router/` | Hermes plugin: Jev routing before each turn, write and email-send approval gate, audit log. Mounted read-only into `/opt/data/plugins/jev-router` |
 | `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `anton-hermes:local` built from `Dockerfile` |
 | `config/hermes-config.yaml` | seed config (model, provider) |
 | `config/himalaya/config.example.toml` | seed for the Gmail account used by himalaya. Seeded to `data/hermes/.config/himalaya/config.toml` |
