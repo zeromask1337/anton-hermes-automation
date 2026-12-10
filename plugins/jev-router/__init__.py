@@ -91,6 +91,7 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
     if not reply:
         return None
     policy.audit({"session": session_key, "op": "direct_task_list", "outcome": "ok"})
+    logger.info("jev-router direct task list answered without LLM")
     return {"action": "handled", "reply": reply}
 
 

@@ -65,6 +65,29 @@ def _deadline(value: Any) -> str:
         return "без срока"
 
 
+def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
+    if depth > 5:
+        return None
+    if isinstance(node, str):
+        try:
+            return _find_tasks(json.loads(node), depth + 1)
+        except ValueError:
+            return None
+    if isinstance(node, dict):
+        if isinstance(node.get("tasks"), list):
+            return node
+        children = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = _find_tasks(child, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
 def task_list_reply() -> Optional[str]:
     payload = _dispatch({
         "method": "tasks.task.list",
@@ -76,10 +99,11 @@ def task_list_reply() -> Optional[str]:
     })
     if not payload:
         return None
-    result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
-    tasks = result.get("tasks") if isinstance(result, dict) else None
-    if not isinstance(tasks, list):
+    result = _find_tasks(payload)
+    if result is None:
+        logger.warning("jev-router: direct task list has no tasks; keys=%s", list(payload)[:8])
         return None
+    tasks = result["tasks"]
 
     total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
     lines = [f"Задачи в Битрикс24 (показаны {min(LIMIT, len(tasks))} из {total}):"]
