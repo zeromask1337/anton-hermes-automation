@@ -6,6 +6,7 @@ or about other entities returns None and goes to the agent as before.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -40,17 +41,21 @@ def is_task_list(message: str) -> bool:
 def _dispatch(args: dict[str, Any]) -> Optional[dict[str, Any]]:
     from tools.registry import registry
 
+    context = contextvars.copy_context()
     try:
-        raw = _pool.submit(registry.dispatch, TOOL, args).result(timeout=30)
+        raw = _pool.submit(context.run, registry.dispatch, TOOL, args).result(timeout=30)
     except Exception:
         logger.warning("jev-router: direct dispatch failed", exc_info=True)
         return None
-    if isinstance(raw, dict):
-        return raw
     try:
-        return json.loads(raw)
+        payload = raw if isinstance(raw, dict) else json.loads(raw)
     except (TypeError, ValueError):
+        logger.warning("jev-router: direct dispatch returned non-JSON: %.200s", raw)
         return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        logger.warning("jev-router: direct dispatch error: %.300s", payload)
+        return None
+    return payload
 
 
 def _deadline(value: Any) -> str:
@@ -69,7 +74,7 @@ def task_list_reply() -> Optional[str]:
             "start": 0,
         },
     })
-    if not payload or payload.get("error"):
+    if not payload:
         return None
     result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
     tasks = result.get("tasks") if isinstance(result, dict) else None
