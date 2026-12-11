@@ -413,3 +413,283 @@ def digest_context() -> str:
         parts.append("\n[Meetings]\n" + (", ".join(files[:10]) if files else "Расшифровок встреч нет."))
     parts.append("\n[Telegram Archive]\nАрхив Telegram-чатов не подключён.")
     return "\n".join(parts)
+
+
+# --- Read-only preview lookups for the confirmation card ---------------------------------
+
+PREVIEW_ID_KEYS = ("taskId", "task_id", "entityId", "elementId", "id", "ID")
+RESPONSIBLE_KEYS = ("RESPONSIBLE_ID", "responsibleId", "ASSIGNED_BY_ID", "assignedById")
+
+CRM_TOOL_BY_PLURAL = {
+    "deals": "bx24_crm_deals", "leads": "bx24_crm_leads", "contacts": "bx24_crm_contacts",
+    "companies": "bx24_crm_companies", "invoices": "bx24_crm_invoices", "quotes": "bx24_crm_quotes",
+}
+CRM_KIND_BY_PLURAL = {
+    "deals": "deal", "leads": "lead", "contacts": "contact", "companies": "company",
+    "invoices": "invoice", "quotes": "quote",
+}
+CRM_PLURAL_BY_KIND = {kind: plural for plural, kind in CRM_KIND_BY_PLURAL.items()}
+
+
+def _flat(value: Any) -> str:
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return " ".join(str(value).split())
+
+
+def _snippet(value: Any, limit: int) -> str:
+    text = " ".join(re.sub(r"<[^>]+>", " ", str(value or "")).split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip(" ,;:—-") + "…"
+
+
+def _deep_value(node: Any, keys: tuple[str, ...], depth: int = 0) -> str:
+    """First non-empty scalar for ``keys`` anywhere in the payload."""
+    if depth > 6:
+        return ""
+    if isinstance(node, str):
+        try:
+            return _deep_value(json.loads(node), keys, depth + 1)
+        except ValueError:
+            return ""
+    if isinstance(node, dict):
+        for key in keys:
+            value = node.get(key)
+            if value not in (None, "") and not isinstance(value, (dict, list)):
+                return _flat(value)
+        for value in node.values():
+            found = _deep_value(value, keys, depth + 1)
+            if found:
+                return found
+        return ""
+    if isinstance(node, list):
+        for value in node[:20]:
+            found = _deep_value(value, keys, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def _nodes(node: Any, depth: int = 0) -> list[dict[str, Any]]:
+    """Every dict in the payload, flattened and JSON strings decoded."""
+    if depth > 8:
+        return []
+    if isinstance(node, str):
+        try:
+            node = json.loads(node)
+        except ValueError:
+            return []
+    if isinstance(node, dict):
+        found = [node]
+        for value in node.values():
+            found.extend(_nodes(value, depth + 1))
+        return found
+    if isinstance(node, list):
+        found = []
+        for value in node[:20]:
+            found.extend(_nodes(value, depth + 1))
+        return found
+    return []
+
+
+def _record(payload: dict[str, Any], title_keys: tuple[str, ...], rid: str) -> Optional[dict[str, Any]]:
+    """The dict matching ``rid`` that also carries one of ``title_keys``."""
+    for node in _nodes(payload):
+        node_id = _flat(node.get("id")) or _flat(node.get("ID"))
+        if node_id != str(rid):
+            continue
+        if any(_flat(node.get(key)) for key in title_keys):
+            return node
+    return None
+
+
+def _person(node: dict[str, Any]) -> str:
+    return " ".join(part for part in (_flat(node.get("NAME")), _flat(node.get("LAST_NAME"))) if part)
+
+
+def _nested_name(node: dict[str, Any], key: str) -> str:
+    value = node.get(key)
+    if isinstance(value, dict):
+        return _flat(value.get("name")) or _flat(value.get("NAME"))
+    return ""
+
+
+def _when(value: Any) -> str:
+    text = _flat(value)
+    if not text:
+        return ""
+    try:
+        return datetime.fromisoformat(text).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        return text
+
+
+def _money(opportunity: Any, currency: Any) -> str:
+    value = _flat(opportunity)
+    if not value:
+        return ""
+    try:
+        value = f"{float(value):.2f}".rstrip("0").rstrip(".")
+    except ValueError:
+        pass
+    return " ".join(part for part in (value, _flat(currency)) if part)
+
+
+def _employee_name(uid: str) -> str:
+    if not uid:
+        return ""
+    payload = _dispatch({"action": "employee_get", "id": str(uid)}, "mcp__bitrix24__bx24_hr")
+    if not payload:
+        return ""
+    node = _record(payload, ("NAME", "LAST_NAME"), uid)
+    return _person(node) if node else ""
+
+
+def _preview_task(payload: dict[str, Any], rid: str) -> dict[str, str]:
+    node = _record(payload, ("title", "TITLE"), rid)
+    if node is None:
+        return {}
+    status = _flat(node.get("status") or node.get("STATUS"))
+    raw_deadline = node.get("deadline") or node.get("DEADLINE")
+    responsible = _nested_name(node, "responsible")
+    if not responsible:
+        responsible = _employee_name(
+            _flat(node.get("responsibleId")) or _flat(node.get("RESPONSIBLE_ID"))
+        )
+    return {key: value for key, value in {
+        "kind": "task",
+        "id": _flat(node.get("id") or node.get("ID")) or rid,
+        "title": _snippet(node.get("title") or node.get("TITLE"), 120),
+        "responsible": responsible,
+        "deadline": _deadline(raw_deadline) if raw_deadline else "",
+        "status": STATUS.get(status, status),
+        "description": _snippet(node.get("description") or node.get("DESCRIPTION"), 160),
+    }.items() if value}
+
+
+def _preview_crm(payload: dict[str, Any], rid: str, kind: str) -> dict[str, str]:
+    node = _record(payload, ("TITLE", "title", "NAME"), rid)
+    if node is None:
+        return {}
+    title = _flat(node.get("TITLE") or node.get("title")) or _person(node) or _flat(node.get("NAME"))
+    stage = _flat(node.get("STAGE_ID") or node.get("stageId")
+                  or node.get("STATUS_ID") or node.get("statusId"))
+    return {key: value for key, value in {
+        "kind": kind,
+        "id": _flat(node.get("ID") or node.get("id")) or rid,
+        "title": _snippet(title, 120),
+        "status": _snippet(stage, 60),
+        "amount": _money(node.get("OPPORTUNITY"), node.get("CURRENCY_ID")),
+        "responsible": _employee_name(
+            _flat(node.get("ASSIGNED_BY_ID")) or _flat(node.get("assignedById"))
+        ),
+    }.items() if value}
+
+
+def _preview_project(payload: dict[str, Any], rid: str) -> dict[str, str]:
+    node = _record(payload, ("NAME",), rid)
+    if node is None:
+        return {}
+    return {key: value for key, value in {
+        "kind": "project",
+        "id": _flat(node.get("ID") or node.get("id")) or rid,
+        "title": _snippet(node.get("NAME") or node.get("name"), 120),
+        "description": _snippet(node.get("DESCRIPTION") or node.get("description"), 160),
+    }.items() if value}
+
+
+def _preview_employee(payload: dict[str, Any], rid: str) -> dict[str, str]:
+    node = _record(payload, ("NAME", "LAST_NAME"), rid)
+    if node is None:
+        return {}
+    return {key: value for key, value in {
+        "kind": "employee",
+        "id": _flat(node.get("ID") or node.get("id")) or rid,
+        "title": _snippet(_person(node), 120),
+        "email": _flat(node.get("EMAIL")),
+        "position": _flat(node.get("WORK_POSITION")),
+    }.items() if value}
+
+
+def _preview_calendar(payload: dict[str, Any], rid: str) -> dict[str, str]:
+    node = _record(payload, ("NAME", "name"), rid)
+    if node is None:
+        return {}
+    start = _when(node.get("DATE_FROM") or node.get("dateFrom"))
+    end = _when(node.get("DATE_TO") or node.get("dateTo"))
+    return {key: value for key, value in {
+        "kind": "calendar",
+        "id": _flat(node.get("ID") or node.get("id")) or rid,
+        "title": _snippet(node.get("NAME") or node.get("name"), 120),
+        "when": f"{start} — {end}" if start and end else (start or end),
+    }.items() if value}
+
+
+def _preview_target(tool: Any, args: dict[str, Any]) -> tuple[str, str, str]:
+    """``(kind, tool, lookup action)`` for a Bitrix write, or empty strings."""
+    name = str(tool or "").rsplit("__", 1)[-1]
+    key = str(args.get("method") or "").strip() or name
+    if key.startswith("tasks.task") or key in ("bx24_tasks", "task.item"):
+        return "task", "mcp__bitrix24__bx24_tasks", "get"
+    if key.startswith("crm."):
+        kind = CRM_KIND_BY_PLURAL.get(key.split(".")[1] + "s", "")
+        if kind:
+            plural = CRM_PLURAL_BY_KIND[kind] + "s"
+            return kind, f"mcp__bitrix24__bx24_crm_{plural}", "get"
+        return "", "", ""
+    if key.startswith("bx24_crm_"):
+        kind = CRM_KIND_BY_PLURAL.get(key[len("bx24_crm_"):], "")
+        if kind:
+            return kind, f"mcp__bitrix24__{key}", "get"
+        return "", "", ""
+    if key in ("bx24_projects", "sonet_group"):
+        return "project", "mcp__bitrix24__bx24_projects", "get"
+    if key in ("bx24_hr", "bx24_users", "user") or key.startswith("user."):
+        return "employee", "mcp__bitrix24__bx24_hr", "employee_get"
+    if key == "bx24_calendar" or key.startswith("calendar."):
+        return "calendar", "mcp__bitrix24__bx24_calendar", "event_getbyid"
+    return "", "", ""
+
+
+def fetch_preview(op: dict[str, Any]) -> dict[str, str]:
+    """Best-effort, read-only record preview for the confirmation card.
+
+    Only runs when the pending write targets an existing ID. Any failure returns ``{}``
+    so the card still renders from the raw arguments.
+    """
+    if not isinstance(op, dict):
+        return {}
+    try:
+        args = op.get("args") if isinstance(op.get("args"), dict) else {}
+        kind, tool, action = _preview_target(op.get("tool"), args)
+        preview: dict[str, str] = {}
+        rid = _deep_value(args, PREVIEW_ID_KEYS)
+        if kind and tool and rid:
+            if kind == "task":
+                call_args: dict[str, Any] = {"action": action, "taskId": str(rid)}
+            else:
+                call_args = {"action": action, "id": str(rid)}
+            payload = _dispatch(call_args, tool)
+            if payload:
+                if kind == "task":
+                    preview = _preview_task(payload, str(rid))
+                elif kind in CRM_PLURAL_BY_KIND:
+                    preview = _preview_crm(payload, str(rid), kind)
+                elif kind == "project":
+                    preview = _preview_project(payload, str(rid))
+                elif kind == "employee":
+                    preview = _preview_employee(payload, str(rid))
+                elif kind == "calendar":
+                    preview = _preview_calendar(payload, str(rid))
+        if kind != "employee":
+            # On a create/update the assignee in the arguments is the new value, so it wins.
+            assigned = _deep_value(args, RESPONSIBLE_KEYS)
+            if assigned:
+                name = _employee_name(assigned)
+                if name:
+                    preview["responsible"] = name
+        return preview
+    except Exception:
+        logger.warning("jev-router: preview lookup failed", exc_info=True)
+        return {}

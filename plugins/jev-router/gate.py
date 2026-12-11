@@ -16,6 +16,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -286,7 +287,8 @@ ENTITY_RU = {
     "bx24_im_chat": "чат", "bx24_disk": "файл", "bx24_calendar": "событие календаря",
     "bx24_lists": "элемент списка", "bx24_workflows": "бизнес-процесс", "bx24_mail": "письмо",
     "bx24_smart_processes": "элемент смарт-процесса", "bx24_openlines": "открытую линию",
-    "tasks.task": "задачу", "crm.deal": "сделку", "crm.lead": "лид", "crm.contact": "контакт",
+    "tasks": "задачу", "tasks.task": "задачу", "crm.deal": "сделку", "crm.lead": "лид",
+    "crm.contact": "контакт",
     "crm.company": "компанию", "crm.item": "счёт", "user": "сотрудника", "sonet_group": "проект",
     "task.commentitem": "комментарий", "im.message": "сообщение", "disk.file": "файл",
     "calendar.event": "событие календаря",
@@ -298,26 +300,135 @@ VERB_RU = {
 }
 
 
-def _details(args: dict[str, Any]) -> str:
-    payload = args.get("params") if isinstance(args.get("params"), dict) else args
-    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else payload
+PREVIEW_NOUN = {
+    "task": "Задача", "deal": "Сделка", "lead": "Лид", "contact": "Контакт",
+    "company": "Компания", "invoice": "Счёт", "quote": "Коммерческое предложение",
+    "project": "Проект", "employee": "Сотрудник", "calendar": "Событие",
+    "activity": "Дело", "product": "Товар",
+}
+FIELD_RU = {
+    "TITLE": "Название", "NAME": "Имя", "LAST_NAME": "Фамилия", "SUBJECT": "Тема",
+    "RESPONSIBLE_ID": "Ответственный", "ASSIGNED_BY_ID": "Ответственный",
+    "DEADLINE": "Срок", "STATUS": "Статус", "STAGE_ID": "Стадия",
+    "OPPORTUNITY": "Сумма", "CURRENCY_ID": "Валюта", "DESCRIPTION": "Описание",
+    "GROUP_ID": "Проект", "PRIORITY": "Приоритет", "ACCOMPLICES": "Соисполнители",
+    "AUDITORS": "Наблюдатели", "COMMENTS": "Комментарий", "CLOSED": "Завершена",
+}
+DESTRUCTIVE_VERBS = {"delete", "dismiss", "terminate", "kill", "remove"}
+UPDATE_VERBS = {"update", "change", "edit", "modify", "set"}
+ID_ONLY_KEYS = {"ID", "TASKID", "ENTITYID", "ELEMENTID", "ACTION", "METHOD", "CONFIRM", "PARAMS", "FIELDS"}
+
+
+def _flat(value: Any) -> str:
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return " ".join(str(value).split())
+
+
+def _clip(value: Any, limit: int) -> str:
+    text = " ".join(re.sub(r"<[^>]+>", " ", _flat(value)).split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip(" ,;:—-") + "…"
+
+
+def _fields(op: dict[str, Any]) -> dict[str, Any]:
+    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    params = args.get("params") if isinstance(args.get("params"), dict) else args
+    fields = params.get("fields") if isinstance(params.get("fields"), dict) else None
+    return fields if fields is not None else params
+
+
+def _deep_value(node: Any, keys: tuple[str, ...], depth: int = 0) -> str:
+    if depth > 5:
+        return ""
+    if isinstance(node, str):
+        try:
+            return _deep_value(json.loads(node), keys, depth + 1)
+        except ValueError:
+            return ""
+    if isinstance(node, dict):
+        for key in keys:
+            value = node.get(key)
+            if value not in (None, "") and not isinstance(value, (dict, list)):
+                return _flat(value)
+        for value in node.values():
+            found = _deep_value(value, keys, depth + 1)
+            if found:
+                return found
+        return ""
+    if isinstance(node, list):
+        for value in node[:5]:
+            found = _deep_value(value, keys, depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def _deadline_text(value: Any) -> str:
+    text = _flat(value)
+    if not text:
+        return ""
+    try:
+        return "до " + datetime.fromisoformat(text).strftime("%d.%m.%Y")
+    except ValueError:
+        return text
+
+
+def _title_from_fields(fields: dict[str, Any]) -> str:
+    for key in ("TITLE", "title", "SUBJECT", "subject", "NAME", "name"):
+        value = _flat(fields.get(key))
+        if not value:
+            continue
+        if key.lower() == "name":
+            last = _flat(fields.get("LAST_NAME") or fields.get("lastName"))
+            value = f"{value} {last}".strip()
+        return _clip(value, 120)
+    return ""
+
+
+def _changes(fields: dict[str, Any], preview: dict[str, str]) -> list[str]:
     parts: list[str] = []
-    for key in ("TITLE", "NAME", "SUBJECT", "title", "name"):
-        value = fields.get(key)
-        if value:
-            parts.append(f"«{value}»")
-            break
-    for key in ("RESPONSIBLE_ID", "DEADLINE", "GROUP_ID", "STAGE_ID", "OPPORTUNITY", "ID", "id", "taskId", "CHAT_ID"):
-        value = fields.get(key) if key in fields else payload.get(key)
-        if value not in (None, ""):
-            parts.append(f"{key}: {value}")
-    return ", ".join(parts)
+    for key, value in fields.items():
+        upper = str(key).upper()
+        if upper in ID_ONLY_KEYS:
+            continue
+        text = _flat(value)
+        if not text:
+            continue
+        if upper == "DEADLINE":
+            text = _deadline_text(value)
+        elif upper in ("RESPONSIBLE_ID", "ASSIGNED_BY_ID"):
+            text = _flat(preview.get("responsible")) or text
+        label = FIELD_RU.get(upper, str(key))
+        parts.append(f"{label}: {_clip(text, 80)}")
+    return parts
 
 
-def confirmation_text(op: dict[str, Any], with_buttons: bool = False) -> str:
-    """Clean Russian description; omit the text-approval hint when inline buttons are attached."""
+def _verb_and_icon(op: dict[str, Any], label: str) -> tuple[str, str]:
+    action = label.rpartition(".")[2].lower()
+    verb = action.rsplit("_", 1)[-1] if action else ""
+    if op.get("create") or verb in ("add", "create"):
+        kind = "create"
+    elif verb in DESTRUCTIVE_VERBS:
+        kind = "delete"
+    elif verb in UPDATE_VERBS or action.endswith(("_update", "_change")):
+        kind = "update"
+    else:
+        kind = "other"
+    icon = {"delete": "⚠️", "update": "✏️"}.get(kind, "📋")
+    return kind, icon
+
+
+def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] = None,
+                       with_buttons: bool = False) -> str:
+    """Rich Russian confirmation card; omit the text-approval hint when buttons are attached."""
+    preview = preview if isinstance(preview, dict) else {}
     tool = str(op.get("tool") or "")
     label = str(op.get("label") or "")
+    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    fields = _fields(op)
+
     if label == "email send":
         head = "Отправить письмо"
     else:
@@ -326,12 +437,66 @@ def confirmation_text(op: dict[str, Any], with_buttons: bool = False) -> str:
         verb_key = action.lower().rsplit("_", 1)[-1] if action else ""
         entity = ENTITY_RU.get(prefix if name == "bx24_call" else name) or f"объект {prefix or name}"
         head = f"{VERB_RU.get(verb_key, VERB_RU.get(action.lower(), 'Выполнить'))} {entity}"
-    details = _details(op.get("args") or {})
-    if details:
-        head = f"{head} {details}"
+
+    kind, icon = _verb_and_icon(op, label)
+    lines = [f"{icon} Подтвердите действие: {head}"]
+
+    rid = _flat(preview.get("id")) or _deep_value(args, ("taskId", "id", "ID", "entityId"))
+    ptitle = _clip(preview.get("title"), 120)
+    noun = PREVIEW_NOUN.get(str(preview.get("kind") or ""), "Запись")
+    if rid:
+        lines.append(f"• {noun}: #{rid} — {ptitle}" if ptitle else f"• Запись: #{rid}")
+
+    title = ptitle or _title_from_fields(fields)
+    if kind == "create" and title:
+        lines.append(f"• Название: {title}")
+    elif title and not rid:
+        lines.append(f"• Название: {title}")
+
+    changed = _changes(fields, preview) if kind == "update" else []
+    changed_keys = {str(key).upper() for key in fields} if kind == "update" else set()
+    if changed:
+        lines.append("• Изменяется: " + "; ".join(changed[:5]))
+
+    responsible = (_flat(preview.get("responsible"))
+                   or _deep_value(fields, ("RESPONSIBLE_ID", "responsibleId", "ASSIGNED_BY_ID")))
+    if responsible and not ({"RESPONSIBLE_ID", "ASSIGNED_BY_ID"} & changed_keys):
+        lines.append(f"• Ответственный: {responsible}")
+    deadline = _flat(preview.get("deadline")) or _deadline_text(fields.get("DEADLINE"))
+    if deadline and "DEADLINE" not in changed_keys:
+        lines.append(f"• Срок: {deadline}")
+
+    status = _clip(preview.get("status"), 80)
+    if status:
+        lines.append(f"• Статус: {status}")
+    amount = _flat(preview.get("amount"))
+    if not amount and kind == "create":
+        opportunity = _flat(fields.get("OPPORTUNITY"))
+        currency = _flat(fields.get("CURRENCY_ID"))
+        amount = " ".join(part for part in (opportunity, currency) if part)
+    if amount:
+        lines.append(f"• Сумма: {amount}")
+    when = _flat(preview.get("when"))
+    if when:
+        lines.append(f"• Когда: {when}")
+    email = _flat(preview.get("email"))
+    if email:
+        lines.append(f"• Email: {email}")
+    position = _flat(preview.get("position"))
+    if position:
+        lines.append(f"• Должность: {position}")
+    description = _clip(preview.get("description"), 140)
+    if not description and kind == "create":
+        description = _clip(fields.get("DESCRIPTION"), 140)
+    if description:
+        lines.append(f"• Описание: {description}")
+
+    text = "\n".join(lines)
+    if len(text) > 3400:
+        text = text[:3399] + "…"
     if with_buttons:
-        return f"Подтвердите действие: {head}."
-    return f"Подтвердите действие: {head}.\nОтветьте «да», чтобы выполнить, или «нет», чтобы отменить."
+        return text
+    return text + "\nОтветьте «да», чтобы выполнить, или «нет», чтобы отменить."
 
 
 def record(tool: str, args: Any, session_id: str, result: Any) -> None:

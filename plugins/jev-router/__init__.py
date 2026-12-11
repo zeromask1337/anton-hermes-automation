@@ -212,13 +212,14 @@ def on_transform_llm_output(response_text: str = "", session_id: str = "", **_: 
     sender = str(current.get("sender") or "default")
     card_id = uuid.uuid4().hex[:8]
     with_buttons = buttons.supported(blocked)
-    text = gate.confirmation_text(blocked, with_buttons=with_buttons)
+    preview = fastpath.fetch_preview(blocked)
+    text = gate.confirmation_text(blocked, preview=preview, with_buttons=with_buttons)
     gate.save_pending(sender, card_id, text, blocked, buttons.session_for(sender))
     gate.audit({"session": session_id, "op": blocked.get("label"), "outcome": "confirmation_sent"})
     logger.info("jev-router asked for confirmation: %s", blocked.get("label"))
     if buttons.send(card_id, text, blocked, sender):
         return buttons.SILENT
-    return gate.confirmation_text(blocked)
+    return gate.confirmation_text(blocked, preview=preview)
 
 
 def on_post_llm_call(session_id: str = "", assistant_response: str = "", **_: Any) -> None:
