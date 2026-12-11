@@ -1,7 +1,6 @@
-"""Zero-LLM Bitrix24 read for plain task lists: Jev says read, code answers.
+"""Zero-LLM Bitrix24 helpers: the task list read and the duplicate check.
 
-Only the unfiltered "show tasks" shape is handled here. Anything personal, dated, project-scoped
-or about other entities returns None and goes to the agent as before.
+Jev chooses the route (direct_bitrix_read); code makes the call and formats the answer.
 """
 
 from __future__ import annotations
@@ -18,24 +17,11 @@ logger = logging.getLogger(__name__)
 
 TOOL = "mcp__bitrix24__bx24_call"
 LIMIT = 10
-TASK_WORD = re.compile(r"задач|task", re.IGNORECASE)
-EXCLUDED = re.compile(
-    r"\bмо[иеёюя]\b|\bмне\b|у меня|\bmy\b|\bmine\b|\bfor me\b|просроч|overdue|"
-    r"проект|project|групп|group|сделк|deal|лид|lead|контакт|contact|компан|company|"
-    r"сотрудн|employee|сегодня|завтра|недел|месяц|дедлайн|deadline|\bза\b|\bпо\b|"
-    r"созда|добав|поставь|удали|измени|обнови|\bcreate\b|\bdelete\b|\bupdate\b|\badd\b|\bassign\b",
-    re.IGNORECASE,
-)
 STATUS = {
     "1": "новая", "2": "ждёт выполнения", "3": "выполняется", "4": "ждёт контроля",
     "5": "завершена", "6": "отложена",
 }
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jev-direct")
-
-
-def is_task_list(message: str) -> bool:
-    text = message.strip()
-    return len(text) <= 160 and bool(TASK_WORD.search(text)) and not EXCLUDED.search(text)
 
 
 def _dispatch(args: dict[str, Any]) -> Optional[dict[str, Any]]:

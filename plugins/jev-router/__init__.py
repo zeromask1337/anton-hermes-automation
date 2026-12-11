@@ -14,7 +14,7 @@ import logging
 import time
 from typing import Any, Optional
 
-from . import direct, history, jev, policy
+from . import direct, history, jev, policy, sources
 
 logger = logging.getLogger(__name__)
 
@@ -84,16 +84,20 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
         return None
     sender = str((source or {}).get("user_id") or "default") if isinstance(source, dict) else "default"
     decision = _decide(sender, text, policy.pending_draft(sender), [])
-    if decision.route != "direct_bitrix_read" or decision.route_p < jev.ROUTE_THRESHOLD:
+    if decision.route_p < jev.ROUTE_THRESHOLD or decision.injection_p >= jev.DECISION_THRESHOLD:
         return None
-    if decision.injection_p >= jev.DECISION_THRESHOLD or not direct.is_task_list(text):
+    if decision.route == "direct_bitrix_read":
+        kind, reply = "bitrix_tasks", direct.task_list_reply()
+    elif decision.route == "direct_source_search":
+        kind, reply = f"source_{decision.source}", sources.search_reply(text, decision.source)
+    else:
         return None
-    reply = direct.task_list_reply()
     if not reply:
+        logger.info("jev-router %s returned nothing; falling back to the agent", kind)
         return None
-    policy.audit({"session": session_key, "op": "direct_task_list", "outcome": "ok"})
+    policy.audit({"session": session_key, "op": kind, "outcome": "ok"})
     history.record_reply(session_key, reply)
-    logger.info("jev-router direct task list answered without LLM")
+    logger.info("jev-router %s answered without LLM", kind)
     return {"action": "handled", "reply": reply}
 
 
