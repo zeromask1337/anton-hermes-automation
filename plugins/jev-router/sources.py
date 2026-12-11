@@ -1,9 +1,4 @@
-"""Direct source search (zero LLM): Jev picks the source, code searches it and formats the result.
-
-Mirrors the legacy demo orchestrator: keyword query with stop words dropped and words truncated to a
-stem, one search per source, one plain-text section per source. Telegram has no archive here, so it
-says so instead of guessing.
-"""
+"""Direct source search (zero LLM) and code pre-fetch for task drafts and digests."""
 
 from __future__ import annotations
 
@@ -15,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
-from . import direct
+from . import catalog, direct
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +22,11 @@ MAX_FILE_BYTES = 2_000_000
 
 STOPWORDS = {
     "найди", "покажи", "поищи", "скажи", "дай", "расскажи", "подскажи", "пожалуйста",
-    "письма", "письмо", "письмах", "письме", "сообщения", "сообщение", "сообщениях",
+    "создай", "создать", "поставь", "поставить", "сделай", "сделать", "добавь",
+    "письма", "письмо", "письмах", "письме", "письму", "сообщения", "сообщение", "сообщениях",
     "телеграм", "телеграме", "телеграма", "почте", "почта", "почту", "почты",
     "встречах", "встречи", "встреча", "битриксе", "битрикс", "битрикса",
-    "задача", "задачи", "задач", "дайджест", "сводку", "сводка", "отчет", "отчёт",
+    "задача", "задачи", "задач", "задачу", "дайджест", "сводку", "сводка", "отчет", "отчёт",
     "открытые", "открытых", "новые", "новых", "последние", "последних",
     "все", "всех", "весь", "меня", "мне", "нам", "надо", "нужно", "нужны", "нужен",
     "нужна", "есть", "было", "были", "это", "этот", "эта", "эти", "для", "как",
@@ -58,21 +54,39 @@ def build_stems(text: str) -> list[str]:
     return [word[:7] for word in build_words(text)]
 
 
-def mail_search(stems: list[str]) -> Optional[list[dict[str, Any]]]:
-    if not stems:
+def mail_search(words: list[str], limit: int = LIMIT) -> Optional[list[dict[str, Any]]]:
+    if not words:
         return []
     env = {**os.environ, "HOME": str(HERMES_HOME)}
     command = [
         "himalaya", "--json", "--account", ACCOUNT, "envelope", "search",
-        " or ".join(stems), "--page-size", str(LIMIT),
+        " or ".join(words), "--page-size", str(limit),
     ]
     try:
-        proc = subprocess.run(command, capture_output=True, text=True, timeout=60, env=env)
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=45, env=env)
     except (OSError, subprocess.SubprocessError):
         logger.warning("jev-router: himalaya search failed to run", exc_info=True)
         return None
     if proc.returncode not in (0, 3):
         logger.warning("jev-router: himalaya exit %s: %.300s", proc.returncode, proc.stderr)
+        return None
+    try:
+        return json.loads(proc.stdout).get("envelopes", [])
+    except (ValueError, AttributeError):
+        return None
+
+
+def mail_recent(limit: int = 8) -> Optional[list[dict[str, Any]]]:
+    env = {**os.environ, "HOME": str(HERMES_HOME)}
+    command = [
+        "himalaya", "--json", "--account", ACCOUNT, "envelope", "list",
+        "--page-size", str(limit),
+    ]
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode not in (0, 3):
         return None
     try:
         return json.loads(proc.stdout).get("envelopes", [])
@@ -112,7 +126,9 @@ def _mail_lines(items: list[dict[str, Any]]) -> list[str]:
         if not sender:
             sender = ((env.get("from") or [{}])[0] or {}).get("email") or "?"
         date = str(env.get("date") or "")[:16].replace("T", " ")
-        lines.append(f"• {date} · {sender} · {env.get('subject') or '(без темы)'}")
+        eid = env.get("id") or ""
+        prefix = f"#{eid} · " if eid else ""
+        lines.append(f"• {prefix}{date} · {sender} · {env.get('subject') or '(без темы)'}")
     return lines
 
 
@@ -157,3 +173,24 @@ def search_reply(message: str, target: str) -> Optional[str]:
     if not sections:
         return None
     return "\n\n".join(sections)
+
+
+def digest_context() -> str:
+    """Pre-gather Bitrix tasks, CRM summary, recent Gmail, and meetings for digest_control."""
+    parts: list[str] = ["Pre-fetched digest data (use this directly; do not re-fetch unless needed):"]
+    tasks = direct.tool_reply("bitrix_tasks")
+    if tasks:
+        parts.append("\n[Bitrix24 Tasks]\n" + "\n".join(tasks.splitlines()[:16]))
+    crm = direct.tool_reply("bitrix_crm_summary")
+    if crm:
+        parts.append("\n[Bitrix24 CRM]\n" + crm)
+    mails = mail_recent(limit=8)
+    if mails:
+        parts.append("\n[Gmail Recent Envelopes]\n" + "\n".join(_mail_lines(mails)))
+    elif mails is not None:
+        parts.append("\n[Gmail Recent Envelopes]\nПисем нет.")
+    if MEETINGS_DIR.is_dir():
+        files = [p.name for p in sorted(MEETINGS_DIR.rglob("*")) if p.is_file() and p.suffix.lower() in {".txt", ".md"}]
+        parts.append("\n[Meetings]\n" + (", ".join(files[:10]) if files else "Расшифровок встреч нет."))
+    parts.append("\n[Telegram Archive]\nАрхив Telegram-чатов не подключён.")
+    return "\n".join(parts)

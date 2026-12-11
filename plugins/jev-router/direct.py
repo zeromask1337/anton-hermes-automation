@@ -1,7 +1,4 @@
-"""Zero-LLM Bitrix24 reads: the catalog tools Jev picks and the duplicate check.
-
-Jev names a tool from catalog.py; code makes that exact call and formats the answer.
-"""
+"""Zero-LLM Bitrix24 execution: catalog reads, by-id lookups, duplicate checks, and confirmed writes."""
 
 from __future__ import annotations
 
@@ -18,8 +15,8 @@ from . import catalog
 logger = logging.getLogger(__name__)
 
 TOOL = "mcp__bitrix24__bx24_call"
-LIMIT = 50  # one Bitrix page
-CHAR_BUDGET = 3500  # stay under Telegram's 4096-character message limit
+LIMIT = 50  # one full Bitrix page
+CHAR_BUDGET = 3500  # stay under Telegram's 4096-character limit
 STATUS = {
     "1": "новая", "2": "ждёт выполнения", "3": "выполняется", "4": "ждёт контроля",
     "5": "завершена", "6": "отложена",
@@ -47,7 +44,19 @@ def _dispatch(args: dict[str, Any], tool: str = TOOL) -> Optional[dict[str, Any]
     return payload
 
 
+def execute_confirmed(op: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Run an operation the user has confirmed, injecting confirm=True for destructive Bitrix calls."""
+    tool = str(op.get("tool") or TOOL)
+    raw_args = op.get("args")
+    args = dict(raw_args) if isinstance(raw_args, dict) else {}
+    if tool.startswith(catalog.MCP):
+        args["confirm"] = True
+    return _dispatch(args, tool)
+
+
 def _deadline(value: Any) -> str:
+    if not value:
+        return "без срока"
     try:
         return "до " + datetime.fromisoformat(str(value)).strftime("%d.%m.%Y")
     except ValueError:
@@ -55,7 +64,7 @@ def _deadline(value: Any) -> str:
 
 
 def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
-    if depth > 5:
+    if depth > 6:
         return None
     if isinstance(node, str):
         try:
@@ -65,7 +74,11 @@ def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
     if isinstance(node, dict):
         if isinstance(node.get("tasks"), list):
             return node
-        children = node.values()
+        if isinstance(node.get("rows"), list) and any(
+            isinstance(r, dict) and ("responsible" in r or "deadline" in r) for r in node["rows"][:3]
+        ):
+            return {"tasks": node["rows"], "total": node.get("total")}
+        children: Any = node.values()
     elif isinstance(node, list):
         children = node
     else:
@@ -79,7 +92,7 @@ def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
 
 STOP_WORDS = {
     "создай", "создать", "создайте", "задачу", "задача", "задачи", "поставь", "поставить",
-    "сделай", "нужно", "надо", "письму", "письмо", "письма", "почте", "чате", "создать",
+    "сделай", "нужно", "надо", "письму", "письмо", "письма", "почте", "чате",
     "пожалуйста", "новую", "новая", "который", "которая", "конвейера", "битрикс", "битриксе",
 }
 
@@ -114,9 +127,10 @@ def duplicate_check(message: str) -> Optional[tuple[list[str], list[dict[str, An
         if result is None:
             return None
         for task in result["tasks"][:20]:
-            found.setdefault(str(task.get("id")), {
-                "id": task.get("id"), "title": task.get("title"), "status": task.get("status"),
-            })
+            tid = task.get("id") or task.get("ID")
+            title = task.get("title") or task.get("TITLE")
+            status = task.get("status") or task.get("STATUS")
+            found.setdefault(str(tid), {"id": tid, "title": title, "status": status})
     return stems, list(found.values())
 
 
@@ -136,15 +150,20 @@ def task_list_reply() -> Optional[str]:
         logger.warning("jev-router: direct task list has no tasks; keys=%s", list(payload)[:8])
         return None
     tasks = result["tasks"]
+    if not tasks:
+        return "Задачи в Битрикс24: данных нет."
 
     total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
     body: list[str] = []
     used = 0
     for task in tasks[:LIMIT]:
+        tid = task.get("id") or task.get("ID")
+        title = task.get("title") or task.get("TITLE")
+        deadline = task.get("deadline") or task.get("DEADLINE")
+        raw_status = str(task.get("status") or task.get("STATUS") or "")
         responsible = (task.get("responsible") or {}).get("name") or "без ответственного"
-        status = STATUS.get(str(task.get("status")), "статус " + str(task.get("status")))
-        line = (f"#{task.get('id')} {task.get('title')} — {responsible} — "
-                f"{_deadline(task.get('deadline'))} — {status}")
+        status = STATUS.get(raw_status, "статус " + raw_status)
+        line = f"#{tid} {title} — {responsible} — {_deadline(deadline)} — {status}"
         if body and used + len(line) > CHAR_BUDGET:
             break
         body.append(line)
@@ -155,7 +174,6 @@ def task_list_reply() -> Optional[str]:
 
 
 def _find_key(node: Any, key: str, depth: int = 0) -> Optional[dict[str, Any]]:
-    """First dict in the tool result that has `key`; tool results nest JSON as strings."""
     if depth > 6:
         return None
     if isinstance(node, str):
@@ -180,10 +198,12 @@ def _find_key(node: Any, key: str, depth: int = 0) -> Optional[dict[str, Any]]:
 
 def _cell(row: dict[str, Any], name: str) -> str:
     value = row.get(name)
+    if value is None and name.lower() in row:
+        value = row.get(name.lower())
     if value is None or isinstance(value, (dict, list)):
         return ""
     text = " ".join(str(value).split())
-    if re.fullmatch(r"-?\d+\.\d+", text):  # 10000.00000000 -> 10000
+    if re.fullmatch(r"-?\d+\.\d+", text):
         text = f"{float(text):.2f}".rstrip("0").rstrip(".")
     return text
 
@@ -204,8 +224,14 @@ def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
     for row in rows[:LIMIT]:
         if not isinstance(row, dict):
             continue
-        parts = [f"#{row['ID']}"] if row.get("ID") else []
-        parts += [cell for cell in (_cell(row, name) for name in read.fields) if cell]
+        rid = row.get("ID") or row.get("id")
+        parts = [f"#{rid}"] if rid else []
+        for name in read.fields:
+            if name.upper() == "ID" and rid:
+                continue
+            cell = _cell(row, name)
+            if cell:
+                parts.append(cell)
         line = "• " + " — ".join(parts)
         if lines and used + len(line) > CHAR_BUDGET:
             break
@@ -227,9 +253,9 @@ def _summary_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]
 
 
 def extract_ids(message: str) -> list[str]:
-    """Record numbers in the message: explicit «#42»/«№42» first, then any bare number."""
+    """Record numbers in the message: explicit «#42»/«№42» first, then bare numbers (excluding dates)."""
     marked = re.findall(r"[#№]\s*(\d{1,9})", message)
-    bare = re.findall(r"(?<![\d.])(\d{1,9})(?![\d.])", message)
+    bare = re.findall(r"(?<![\d.\-/])(\d{1,9})(?![\d.\-/])", message)
     found: list[str] = []
     for token in marked + bare:
         if token not in found:
@@ -238,7 +264,6 @@ def extract_ids(message: str) -> list[str]:
 
 
 def _find_record(node: Any, wanted: str, depth: int = 0) -> Optional[dict[str, Any]]:
-    """The record dict for `wanted`; tool results nest JSON as strings and wrap records in lists."""
     if depth > 6:
         return None
     if isinstance(node, str):
@@ -272,9 +297,16 @@ def _detail_reply(read: catalog.Read, record_id: str) -> Optional[str]:
         return None
     lines = [f"{read.title} #{record_id}:"]
     for key, value in record.items():
-        if len(lines) >= 14:
+        if len(lines) >= 16:
             break
-        if value in (None, "", [], {}) or isinstance(value, (dict, list)):
+        if value in (None, "", [], {}):
+            continue
+        if isinstance(value, dict):
+            name = value.get("name") or value.get("NAME") or value.get("title")
+            if name:
+                lines.append(f"• {key}: {name}")
+            continue
+        if isinstance(value, list):
             continue
         lines.append(f"• {key}: {_cell(record, key)}")
     return "\n".join(lines) if len(lines) > 1 else None

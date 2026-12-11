@@ -1,8 +1,8 @@
-"""Keep zero-LLM replies in the session transcript so the next agent turn sees them.
+"""Keep zero-LLM replies and button confirmations properly paired in the session transcript.
 
-The gateway stores the user message at admission, but a post_gateway_admission reply is sent
-without an agent turn, so no assistant row is written. Without it the transcript has two user
-messages in a row and Hermes has to repair the alternation.
+When `post_gateway_admission` returns `{"action": "handled", "reply": ...}`, the gateway skips
+`admit_message`, so NEITHER the user message nor the assistant reply is written by core. We must
+append both `(user, assistant)` to keep strict role alternation in `SessionDB`.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ HERMES_HOME = Path(os.environ.get("HERMES_HOME", "/opt/data"))
 
 
 def session_id_for(session_key: str) -> Optional[str]:
+    if not session_key:
+        return None
     try:
         data = json.loads((HERMES_HOME / "sessions" / "sessions.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -28,20 +30,28 @@ def session_id_for(session_key: str) -> Optional[str]:
     return session_id if isinstance(session_id, str) and session_id else None
 
 
-def record_reply(session_key: str, reply: str) -> bool:
+def record_turn(session_key: str, user_text: str, assistant_reply: str) -> bool:
+    """Record a full (user, assistant) turn for a message handled before `admit_message`."""
     session_id = session_id_for(session_key)
     if not session_id:
-        logger.warning("jev-router: no session for key %s; reply not in transcript", session_key)
+        logger.warning("jev-router: no session for key %s; turn not in transcript", session_key)
         return False
     try:
         from hermes_state import SessionDB
 
         db = SessionDB()
         try:
-            db.append_message(session_id, role="assistant", content=reply, finish_reason="stop")
+            if user_text and user_text.strip():
+                db.append_message(session_id, role="user", content=user_text.strip())
+            db.append_message(session_id, role="assistant", content=assistant_reply, finish_reason="stop")
         finally:
             db.close()
     except Exception:
         logger.warning("jev-router: transcript write failed", exc_info=True)
         return False
     return True
+
+
+def record_reply(session_key: str, reply: str, user_text: str = "") -> bool:
+    """Back-compat wrapper around `record_turn`."""
+    return record_turn(session_key, user_text, reply)

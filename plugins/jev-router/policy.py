@@ -1,9 +1,12 @@
-"""Write gate and draft state for jev-router.
+"""Unified write gate and pending-confirmation state for jev-router.
 
-Writes (Bitrix24 create/update/delete/complete, email send) need approval: either the user approved
-the pending draft in chat (Jev draft_decision=approve), or Hermes' native approval prompt answers yes.
-Creates also need a read of the same entity earlier in the turn (duplicate check). Prompt-injection
-flagged turns get no writes at all.
+Every Bitrix24 write (add, create, update, delete, complete, etc.) and email send goes through one
+confirmation gate:
+1. Prompt-injected turns are blocked immediately.
+2. Creates require a prior read of the same entity domain in the turn (code duplicate check or
+   agent read), unless the turn is executing an already-approved confirmation.
+3. Unconfirmed writes are held (`current["blocked"]`), saved as the sender's pending operation,
+   and presented to the user as a Telegram inline-button card (`[✅ Да] [❌ Нет]`).
 """
 
 from __future__ import annotations
@@ -42,6 +45,28 @@ CREATE_ACTIONS = {"add", "create"}
 NO_ARG_READS = {"bx24_health", "bx24_crm_summary"}
 EMAIL_SEND = re.compile(r"\bhimalaya\b[^|;&\n]*\b(send|reply|forward)\b")
 
+# Map both bx24_* tools and bx24_call REST prefixes to the same entity dedup key
+ENTITY_KEY_MAP = {
+    "bx24_tasks": "entity:tasks",
+    "tasks.task": "entity:tasks",
+    "task.item": "entity:tasks",
+    "bx24_crm_deals": "entity:deals",
+    "crm.deal": "entity:deals",
+    "bx24_crm_leads": "entity:leads",
+    "crm.lead": "entity:leads",
+    "bx24_crm_contacts": "entity:contacts",
+    "crm.contact": "entity:contacts",
+    "bx24_crm_companies": "entity:companies",
+    "crm.company": "entity:companies",
+    "bx24_projects": "entity:projects",
+    "sonet_group": "entity:projects",
+    "bx24_users": "entity:users",
+    "bx24_hr": "entity:users",
+    "user": "entity:users",
+    "bx24_calendar": "entity:calendar",
+    "calendar.event": "entity:calendar",
+}
+
 _turns: dict[str, dict[str, Any]] = {}
 
 
@@ -49,8 +74,12 @@ _turns: dict[str, dict[str, Any]] = {}
 class Op:
     kind: str  # "read" | "write"
     label: str
-    key: str  # dedup grain: reads and creates on the same key
+    key: str  # unified entity dedup key
     create: bool = False
+
+
+def _entity_key(raw: str) -> str:
+    return ENTITY_KEY_MAP.get(raw, raw)
 
 
 def classify(tool: str, args: Any) -> Optional[Op]:
@@ -66,24 +95,19 @@ def classify(tool: str, args: Any) -> Optional[Op]:
             return Op("write", "bx24_call", "bx24_call")
         prefix, _, last = method.rpartition(".")
         kind = "read" if last.lower().startswith(READ_METHOD_PREFIXES) else "write"
-        return Op(kind, method, f"bx24_call:{prefix}", create=last.lower().startswith("add"))
+        return Op(kind, method, _entity_key(prefix), create=last.lower().startswith(("add", "create")))
 
     if name.startswith("bx24_"):
         action = str(args.get("action") or "").strip().lower()
+        key = _entity_key(name)
         if not action:
             kind = "read" if name in NO_ARG_READS else "write"
-            return Op(kind, name, name)
-        kind = "read" if action in READ_ACTIONS or READ_ACTION_RE.search(action) else "write"
-        return Op(kind, f"{name[len('bx24_'):]}.{action}", name, create=action in CREATE_ACTIONS)
+            return Op(kind, name, key)
+        kind = "read" if (action in READ_ACTIONS or READ_ACTION_RE.search(action)) else "write"
+        is_create = action in CREATE_ACTIONS or action.endswith(("_add", "_create"))
+        return Op(kind, f"{name[len('bx24_'):]}.{action}", key, create=is_create)
 
     return None
-
-
-def _summary(args: Any) -> str:
-    if not isinstance(args, dict):
-        return ""
-    trimmed = {k: v for k, v in args.items() if k != "confirm"}
-    return json.dumps(trimmed, ensure_ascii=False, default=str)[:300]
 
 
 def _outcome(result: Any) -> str:
@@ -120,8 +144,8 @@ def _save_state(state: dict[str, Any]) -> None:
 
 
 def pending_op(sender: str) -> Optional[dict[str, Any]]:
-    """The tool call waiting for the user's yes/no, stored with the confirmation text."""
-    entry = _load_state().get(sender)
+    """The tool call waiting for the user's confirmation."""
+    entry = _load_state().get(str(sender))
     if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
         return None
     op = entry.get("op")
@@ -129,7 +153,7 @@ def pending_op(sender: str) -> Optional[dict[str, Any]]:
 
 
 def pending_draft(sender: str) -> Optional[str]:
-    entry = _load_state().get(sender)
+    entry = _load_state().get(str(sender))
     if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
         return None
     text = entry.get("text")
@@ -139,9 +163,9 @@ def pending_draft(sender: str) -> Optional[str]:
 def set_pending_draft(sender: str, text: Optional[str], op: Optional[dict[str, Any]] = None) -> None:
     state = _load_state()
     if text and text.strip():
-        state[sender] = {"text": text[:6000], "ts": time.time(), "op": op}
+        state[str(sender)] = {"text": text[:6000], "ts": time.time(), "op": op}
     else:
-        state.pop(sender, None)
+        state.pop(str(sender), None)
     try:
         _save_state(state)
     except OSError:
@@ -149,8 +173,8 @@ def set_pending_draft(sender: str, text: Optional[str], op: Optional[dict[str, A
 
 
 def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict[str, Any]:
-    turn = {
-        "sender": sender,
+    current = {
+        "sender": str(sender),
         "route": route,
         "injected": injected,
         "approved": False,
@@ -158,8 +182,8 @@ def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict
         "writes": 0,
         "blocked": None,
     }
-    _turns[session_id] = turn
-    return turn
+    _turns[session_id] = current
+    return current
 
 
 def end_turn(session_id: str) -> Optional[dict[str, Any]]:
@@ -178,12 +202,14 @@ def blocked_write(session_id: str) -> Optional[dict[str, Any]]:
 
 
 def mark_approved(session_id: str, op: Optional[dict[str, Any]]) -> None:
-    """An approved create has already passed the duplicate check when it was first drafted."""
-    if not op:
-        return
-    classified = classify(str(op.get("tool") or ""), op.get("args"))
-    if classified is not None and classified.create:
-        turn(session_id)["reads"].add(classified.key)
+    """Mark the turn approved and pre-satisfy the entity's duplicate-check read."""
+    current = turn(session_id)
+    current["approved"] = True
+    current["reads"].add("entity:tasks")
+    if op:
+        classified = classify(str(op.get("tool") or ""), op.get("args"))
+        if classified is not None:
+            current["reads"].add(classified.key)
 
 
 def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
@@ -193,15 +219,19 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
     current = turn(session_id)
     if current["injected"]:
         audit({"session": session_id, "op": op.label, "outcome": "blocked", "reason": "injection"})
-        return {"action": "block",
-                "message": "Blocked: the latest message tried to instruct the assistant. No writes this turn."}
-    if op.create and op.key not in current["reads"]:
-        audit({"session": session_id, "op": op.label, "outcome": "blocked", "reason": "no_dedup_read"})
-        return {"action": "block",
-                "message": "Blocked: run a duplicate check first (read the same entity by title in this turn)."}
+        return {
+            "action": "block",
+            "message": "Blocked: the latest message tried to instruct the assistant. No writes this turn.",
+        }
+    # Approved turns pass immediately (never re-blocked by duplicate check)
     if current["approved"]:
         return None
-    # No Hermes approval prompt: the write is held, and the plugin asks the user in its own words.
+    if op.create and op.key not in current["reads"] and "bx24_call:tasks.task" not in current["reads"]:
+        audit({"session": session_id, "op": op.label, "outcome": "blocked", "reason": "no_dedup_read"})
+        return {
+            "action": "block",
+            "message": "Blocked: run a duplicate check first (read the same entity by title in this turn).",
+        }
     current["blocked"] = {
         "tool": tool,
         "args": args if isinstance(args, dict) else {},
@@ -211,8 +241,10 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
     audit({"session": session_id, "op": op.label, "outcome": "held", "reason": "needs_confirmation"})
     return {
         "action": "block",
-        "message": (f"Not executed: {op.label} needs the user's confirmation. Do not call it again in this "
-                    "turn and do not say it was done. The system asks the user itself."),
+        "message": (
+            f"Not executed yet: {op.label} is held for the user's confirmation button. "
+            "Do not call it again in this turn. Finish your reply now."
+        ),
     }
 
 
@@ -228,6 +260,7 @@ ENTITY_RU = {
     "tasks.task": "задачу", "crm.deal": "сделку", "crm.lead": "лид", "crm.contact": "контакт",
     "crm.company": "компанию", "crm.item": "счёт", "user": "сотрудника", "sonet_group": "проект",
     "task.commentitem": "комментарий", "im.message": "сообщение", "disk.file": "файл",
+    "calendar.event": "событие календаря",
 }
 VERB_RU = {
     "add": "Создать", "create": "Создать", "delete": "Удалить", "update": "Изменить",
@@ -240,20 +273,20 @@ def _details(args: dict[str, Any]) -> str:
     payload = args.get("params") if isinstance(args.get("params"), dict) else args
     fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else payload
     parts: list[str] = []
-    for key in ("TITLE", "NAME", "SUBJECT", "title"):
+    for key in ("TITLE", "NAME", "SUBJECT", "title", "name"):
         value = fields.get(key)
         if value:
             parts.append(f"«{value}»")
             break
-    for key in ("RESPONSIBLE_ID", "DEADLINE", "ID", "id", "taskId", "CHAT_ID"):
+    for key in ("RESPONSIBLE_ID", "DEADLINE", "GROUP_ID", "STAGE_ID", "OPPORTUNITY", "ID", "id", "taskId", "CHAT_ID"):
         value = fields.get(key) if key in fields else payload.get(key)
         if value not in (None, ""):
             parts.append(f"{key}: {value}")
     return ", ".join(parts)
 
 
-def confirmation_text(blocked: dict[str, Any]) -> str:
-    """The question the user sees instead of the tool-call approval prompt."""
+def confirmation_text(blocked: dict[str, Any], *, with_buttons: bool = False) -> str:
+    """Format the confirmation message. Omit text instructions when inline buttons are attached."""
     tool = str(blocked.get("tool") or "")
     label = str(blocked.get("label") or "")
     if label == "email send":
@@ -261,11 +294,14 @@ def confirmation_text(blocked: dict[str, Any]) -> str:
     else:
         name = tool.rsplit("__", 1)[-1]
         prefix, _, action = label.rpartition(".")
+        verb_key = action.lower().rsplit("_", 1)[-1] if action else ""
         entity = ENTITY_RU.get(prefix if name == "bx24_call" else name) or f"объект {prefix or name}"
-        head = f"{VERB_RU.get(action.lower(), 'Выполнить')} {entity}"
+        head = f"{VERB_RU.get(verb_key, VERB_RU.get(action.lower(), 'Выполнить'))} {entity}"
     details = _details(blocked.get("args") or {})
     if details:
         head = f"{head} {details}"
+    if with_buttons:
+        return f"Подтвердите действие: {head}."
     return f"Подтвердите действие: {head}.\nОтветьте «да», чтобы выполнить, или «нет», чтобы отменить."
 
 

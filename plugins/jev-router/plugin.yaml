@@ -1,10 +1,12 @@
 name: jev-router
-version: "0.1.0"
-description: "Jev (System One) triage before every turn: route, prompt-injection check, draft approve/reject/edit. Gates Bitrix24 writes and email sends behind approval."
+version: "0.2.0"
+description: "Jev (System One) triage before every turn: direct Bitrix/source reads, prompt-injection block, unified write confirmation with Telegram buttons."
 author: "anton-hermes-automation"
 provides_hooks:
+  - pre_gateway_dispatch
   - post_gateway_admission
   - pre_llm_call
+  - transform_llm_output
   - post_llm_call
   - pre_tool_call
   - post_tool_call
