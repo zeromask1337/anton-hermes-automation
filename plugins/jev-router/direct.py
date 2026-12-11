@@ -18,7 +18,8 @@ from . import catalog
 logger = logging.getLogger(__name__)
 
 TOOL = "mcp__bitrix24__bx24_call"
-LIMIT = 10
+LIMIT = 50  # one Bitrix page
+CHAR_BUDGET = 3500  # stay under Telegram's 4096-character message limit
 STATUS = {
     "1": "новая", "2": "ждёт выполнения", "3": "выполняется", "4": "ждёт контроля",
     "5": "завершена", "6": "отложена",
@@ -137,15 +138,20 @@ def task_list_reply() -> Optional[str]:
     tasks = result["tasks"]
 
     total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
-    lines = [f"Задачи в Битрикс24 (показаны {min(LIMIT, len(tasks))} из {total}):"]
+    body: list[str] = []
+    used = 0
     for task in tasks[:LIMIT]:
         responsible = (task.get("responsible") or {}).get("name") or "без ответственного"
         status = STATUS.get(str(task.get("status")), "статус " + str(task.get("status")))
-        lines.append(
-            f"#{task.get('id')} {task.get('title')} — {responsible} — "
-            f"{_deadline(task.get('deadline'))} — {status}"
-        )
-    return "\n".join(lines)
+        line = (f"#{task.get('id')} {task.get('title')} — {responsible} — "
+                f"{_deadline(task.get('deadline'))} — {status}")
+        if body and used + len(line) > CHAR_BUDGET:
+            break
+        body.append(line)
+        used += len(line)
+    head = (f"Задачи в Битрикс24 (показаны {len(body)} из {total}):" if total > len(body)
+            else f"Задачи в Битрикс24 ({len(body)}):")
+    return "\n".join([head] + body)
 
 
 def _find_key(node: Any, key: str, depth: int = 0) -> Optional[dict[str, Any]]:
@@ -193,17 +199,21 @@ def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
         if isinstance(total, int) and total > 0:
             return f"{read.title}: записей {total}, но сервер не отдал список."
         return f"{read.title}: данных нет."
-    shown = rows[:LIMIT]
-    head = (f"{read.title} (показаны {len(shown)} из {total}):" if isinstance(total, int) and total > len(shown)
-            else f"{read.title} ({len(shown)}):")
-    lines = [head]
-    for row in shown:
+    lines: list[str] = []
+    used = 0
+    for row in rows[:LIMIT]:
         if not isinstance(row, dict):
             continue
         parts = [f"#{row['ID']}"] if row.get("ID") else []
         parts += [cell for cell in (_cell(row, name) for name in read.fields) if cell]
-        lines.append("• " + " — ".join(parts))
-    return "\n".join(lines)
+        line = "• " + " — ".join(parts)
+        if lines and used + len(line) > CHAR_BUDGET:
+            break
+        lines.append(line)
+        used += len(line)
+    head = (f"{read.title} (показаны {len(lines)} из {total}):" if isinstance(total, int) and total > len(lines)
+            else f"{read.title} ({len(lines)}):")
+    return "\n".join([head] + lines)
 
 
 def _summary_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
