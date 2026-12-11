@@ -1,6 +1,6 @@
 name: jev-router
-version: "0.2.0"
-description: "Jev (System One) triage before every turn: direct Bitrix/source reads, prompt-injection block, unified write confirmation with Telegram buttons."
+version: "0.3.0"
+description: "Jev (System One) triage before every turn: six direct reads, prompt-injection block, disk-backed write confirmation with Telegram buttons."
 author: "anton-hermes-automation"
 provides_hooks:
   - pre_gateway_dispatch

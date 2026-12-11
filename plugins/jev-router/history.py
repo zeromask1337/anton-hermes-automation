@@ -1,8 +1,8 @@
-"""Keep zero-LLM replies and button confirmations properly paired in the session transcript.
+"""Pair zero-LLM replies and button confirmations in the session transcript.
 
-When `post_gateway_admission` returns `{"action": "handled", "reply": ...}`, the gateway skips
-`admit_message`, so NEITHER the user message nor the assistant reply is written by core. We must
-append both `(user, assistant)` to keep strict role alternation in `SessionDB`.
+When ``post_gateway_admission`` returns ``{"action": "handled", ...}`` the gateway skips
+``admit_message``, so neither the user message nor the assistant reply is written by core.
+Both rows are appended here to keep strict role alternation in ``SessionDB``.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ def session_id_for(session_key: str) -> Optional[str]:
 
 
 def record_turn(session_key: str, user_text: str, assistant_reply: str) -> bool:
-    """Record a full (user, assistant) turn for a message handled before `admit_message`."""
+    """Record a full (user, assistant) turn for a message handled before ``admit_message``."""
     session_id = session_id_for(session_key)
     if not session_id:
         logger.warning("jev-router: no session for key %s; turn not in transcript", session_key)
@@ -50,8 +50,3 @@ def record_turn(session_key: str, user_text: str, assistant_reply: str) -> bool:
         logger.warning("jev-router: transcript write failed", exc_info=True)
         return False
     return True
-
-
-def record_reply(session_key: str, reply: str, user_text: str = "") -> bool:
-    """Back-compat wrapper around `record_turn`."""
-    return record_turn(session_key, user_text, reply)

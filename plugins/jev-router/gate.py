@@ -1,12 +1,10 @@
-"""Unified write gate and pending-confirmation state for jev-router.
+"""Unified write firewall and disk-backed confirmation state.
 
-Every Bitrix24 write (add, create, update, delete, complete, etc.) and email send goes through one
-confirmation gate:
-1. Prompt-injected turns are blocked immediately.
-2. Creates require a prior read of the same entity domain in the turn (code duplicate check or
-   agent read), unless the turn is executing an already-approved confirmation.
-3. Unconfirmed writes are held (`current["blocked"]`), saved as the sender's pending operation,
-   and presented to the user as a Telegram inline-button card (`[✅ Да] [❌ Нет]`).
+Every Bitrix24 write and email send passes one gate:
+1. Prompt-injected turns are blocked.
+2. Creates require a same-entity read in the turn (a duplicate check or an agent read).
+3. Unconfirmed writes are held, persisted to ``$HERMES_HOME/jev/state.json`` for one sender,
+   and presented as a Telegram confirmation card or a text question.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ logger = logging.getLogger(__name__)
 STATE_DIR = Path(os.environ.get("HERMES_HOME", "/opt/data")) / "jev"
 STATE_FILE = STATE_DIR / "state.json"
 AUDIT_FILE = STATE_DIR / "audit.jsonl"
-DRAFT_TTL_SECS = 1800
+PENDING_TTL_SECS = 1800
 
 READ_ACTIONS = {
     "list", "get", "fields", "search", "current", "summary", "count", "counters", "status", "info",
@@ -45,7 +43,6 @@ CREATE_ACTIONS = {"add", "create"}
 NO_ARG_READS = {"bx24_health", "bx24_crm_summary"}
 EMAIL_SEND = re.compile(r"\bhimalaya\b[^|;&\n]*\b(send|reply|forward)\b")
 
-# Map both bx24_* tools and bx24_call REST prefixes to the same entity dedup key
 ENTITY_KEY_MAP = {
     "bx24_tasks": "entity:tasks",
     "tasks.task": "entity:tasks",
@@ -84,7 +81,9 @@ def _entity_key(raw: str) -> str:
 
 def classify(tool: str, args: Any) -> Optional[Op]:
     args = args if isinstance(args, dict) else {}
-    name = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
+    raw = str(tool or "")
+    name = raw.rsplit("__", 1)[-1] if raw.startswith("mcp__") else raw
+
     if name == "terminal":
         command = str(args.get("command") or "")
         return Op("write", "email send", "email") if EMAIL_SEND.search(command) else None
@@ -94,6 +93,8 @@ def classify(tool: str, args: Any) -> Optional[Op]:
         if not method:
             return Op("write", "bx24_call", "bx24_call")
         prefix, _, last = method.rpartition(".")
+        if not prefix:
+            prefix, last = method, method
         kind = "read" if last.lower().startswith(READ_METHOD_PREFIXES) else "write"
         return Op(kind, method, _entity_key(prefix), create=last.lower().startswith(("add", "create")))
 
@@ -130,9 +131,10 @@ def audit(entry: dict[str, Any]) -> None:
 
 def _load_state() -> dict[str, Any]:
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save_state(state: dict[str, Any]) -> None:
@@ -143,33 +145,72 @@ def _save_state(state: dict[str, Any]) -> None:
     os.replace(tmp, STATE_FILE)
 
 
-def pending_op(sender: str) -> Optional[dict[str, Any]]:
-    """The tool call waiting for the user's confirmation."""
-    entry = _load_state().get(str(sender))
-    if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
-        return None
-    op = entry.get("op")
-    return op if isinstance(op, dict) and op.get("tool") else None
+def _expired(entry: dict[str, Any]) -> bool:
+    try:
+        return time.time() - float(entry.get("ts", 0)) > PENDING_TTL_SECS
+    except (TypeError, ValueError):
+        return True
 
 
-def pending_draft(sender: str) -> Optional[str]:
-    entry = _load_state().get(str(sender))
-    if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
-        return None
-    text = entry.get("text")
-    return text if isinstance(text, str) and text.strip() else None
-
-
-def set_pending_draft(sender: str, text: Optional[str], op: Optional[dict[str, Any]] = None) -> None:
+def save_pending(sender: str, card_id: str, text: str, op: dict[str, Any], session_key: str) -> None:
     state = _load_state()
-    if text and text.strip():
-        state[str(sender)] = {"text": text[:6000], "ts": time.time(), "op": op}
-    else:
-        state.pop(str(sender), None)
+    state[str(sender)] = {
+        "card_id": str(card_id),
+        "text": str(text)[:6000],
+        "op": op if isinstance(op, dict) else {},
+        "session_key": str(session_key or ""),
+        "ts": time.time(),
+    }
     try:
         _save_state(state)
     except OSError:
-        logger.warning("jev-router: draft state write failed", exc_info=True)
+        logger.warning("jev-router: pending state write failed", exc_info=True)
+
+
+def get_pending(sender: str) -> Optional[dict[str, Any]]:
+    """The sender's single pending confirmation, or ``None`` when absent or expired."""
+    entry = _load_state().get(str(sender))
+    if not isinstance(entry, dict):
+        return None
+    if _expired(entry):
+        clear_pending(sender)
+        return None
+    return entry
+
+
+def claim_by_card(card_id: str, sender: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Atomically claim a card from disk. Returns ``(card, None)`` or ``(None, reason)``."""
+    state = _load_state()
+    for key, entry in list(state.items()):
+        if not isinstance(entry, dict) or str(entry.get("card_id")) != str(card_id):
+            continue
+        if _expired(entry):
+            state.pop(key, None)
+            try:
+                _save_state(state)
+            except OSError:
+                logger.warning("jev-router: pending state write failed", exc_info=True)
+            return None, "missing"
+        if str(key) != str(sender):
+            return None, "wrong_user"
+        state.pop(key, None)
+        try:
+            _save_state(state)
+        except OSError:
+            logger.warning("jev-router: pending state write failed", exc_info=True)
+        return {**entry, "sender": str(key)}, None
+    return None, "missing"
+
+
+def clear_pending(sender: str) -> None:
+    state = _load_state()
+    if str(sender) not in state:
+        return
+    state.pop(str(sender), None)
+    try:
+        _save_state(state)
+    except OSError:
+        logger.warning("jev-router: pending state write failed", exc_info=True)
 
 
 def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict[str, Any]:
@@ -192,24 +233,13 @@ def end_turn(session_id: str) -> Optional[dict[str, Any]]:
 
 def turn(session_id: str) -> dict[str, Any]:
     return _turns.setdefault(session_id, {
-        "sender": "default", "route": "llm_chat", "injected": False,
+        "sender": "default", "route": "chat", "injected": False,
         "approved": False, "reads": set(), "writes": 0, "blocked": None,
     })
 
 
 def blocked_write(session_id: str) -> Optional[dict[str, Any]]:
     return _turns.get(session_id, {}).get("blocked")
-
-
-def mark_approved(session_id: str, op: Optional[dict[str, Any]]) -> None:
-    """Mark the turn approved and pre-satisfy the entity's duplicate-check read."""
-    current = turn(session_id)
-    current["approved"] = True
-    current["reads"].add("entity:tasks")
-    if op:
-        classified = classify(str(op.get("tool") or ""), op.get("args"))
-        if classified is not None:
-            current["reads"].add(classified.key)
 
 
 def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
@@ -223,10 +253,9 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
             "action": "block",
             "message": "Blocked: the latest message tried to instruct the assistant. No writes this turn.",
         }
-    # Approved turns pass immediately (never re-blocked by duplicate check)
     if current["approved"]:
         return None
-    if op.create and op.key not in current["reads"] and "bx24_call:tasks.task" not in current["reads"]:
+    if op.create and op.key not in current["reads"]:
         audit({"session": session_id, "op": op.label, "outcome": "blocked", "reason": "no_dedup_read"})
         return {
             "action": "block",
@@ -242,7 +271,7 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
     return {
         "action": "block",
         "message": (
-            f"Not executed yet: {op.label} is held for the user's confirmation button. "
+            f"Not executed yet: {op.label} is held for the user's confirmation. "
             "Do not call it again in this turn. Finish your reply now."
         ),
     }
@@ -285,10 +314,10 @@ def _details(args: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def confirmation_text(blocked: dict[str, Any], *, with_buttons: bool = False) -> str:
-    """Format the confirmation message. Omit text instructions when inline buttons are attached."""
-    tool = str(blocked.get("tool") or "")
-    label = str(blocked.get("label") or "")
+def confirmation_text(op: dict[str, Any], with_buttons: bool = False) -> str:
+    """Clean Russian description; omit the text-approval hint when inline buttons are attached."""
+    tool = str(op.get("tool") or "")
+    label = str(op.get("label") or "")
     if label == "email send":
         head = "Отправить письмо"
     else:
@@ -297,7 +326,7 @@ def confirmation_text(blocked: dict[str, Any], *, with_buttons: bool = False) ->
         verb_key = action.lower().rsplit("_", 1)[-1] if action else ""
         entity = ENTITY_RU.get(prefix if name == "bx24_call" else name) or f"объект {prefix or name}"
         head = f"{VERB_RU.get(verb_key, VERB_RU.get(action.lower(), 'Выполнить'))} {entity}"
-    details = _details(blocked.get("args") or {})
+    details = _details(op.get("args") or {})
     if details:
         head = f"{head} {details}"
     if with_buttons:
