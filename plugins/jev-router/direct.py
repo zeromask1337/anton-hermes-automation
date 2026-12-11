@@ -1,6 +1,6 @@
-"""Zero-LLM Bitrix24 helpers: the task list read and the duplicate check.
+"""Zero-LLM Bitrix24 reads: the catalog tools Jev picks and the duplicate check.
 
-Jev chooses the route (direct_bitrix_read); code makes the call and formats the answer.
+Jev names a tool from catalog.py; code makes that exact call and formats the answer.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Optional
 
+from . import catalog
+
 logger = logging.getLogger(__name__)
 
 TOOL = "mcp__bitrix24__bx24_call"
@@ -24,12 +26,12 @@ STATUS = {
 _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jev-direct")
 
 
-def _dispatch(args: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _dispatch(args: dict[str, Any], tool: str = TOOL) -> Optional[dict[str, Any]]:
     context = contextvars.copy_context()
     try:
         from tools.registry import registry
 
-        raw = _pool.submit(context.run, registry.dispatch, TOOL, args).result(timeout=30)
+        raw = _pool.submit(context.run, registry.dispatch, tool, args).result(timeout=30)
     except Exception:
         logger.warning("jev-router: direct dispatch failed", exc_info=True)
         return None
@@ -144,3 +146,84 @@ def task_list_reply() -> Optional[str]:
             f"{_deadline(task.get('deadline'))} — {status}"
         )
     return "\n".join(lines)
+
+
+def _find_key(node: Any, key: str, depth: int = 0) -> Optional[dict[str, Any]]:
+    """First dict in the tool result that has `key`; tool results nest JSON as strings."""
+    if depth > 6:
+        return None
+    if isinstance(node, str):
+        try:
+            return _find_key(json.loads(node), key, depth + 1)
+        except ValueError:
+            return None
+    if isinstance(node, dict):
+        if key in node:
+            return node
+        children: Any = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = _find_key(child, key, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _cell(row: dict[str, Any], name: str) -> str:
+    value = row.get(name)
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    text = " ".join(str(value).split())
+    if re.fullmatch(r"-?\d+\.\d+", text):  # 10000.00000000 -> 10000
+        text = f"{float(text):.2f}".rstrip("0").rstrip(".")
+    return text
+
+
+def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
+    result = _find_key(payload, "rows")
+    if result is None or not isinstance(result.get("rows"), list):
+        logger.warning("jev-router: %s returned no rows; keys=%s", read.key, list(payload)[:8])
+        return None
+    rows = result["rows"]
+    if not rows:
+        return f"{read.title}: данных нет."
+    total = result.get("total")
+    shown = rows[:LIMIT]
+    head = (f"{read.title} (показаны {len(shown)} из {total}):" if isinstance(total, int) and total > len(shown)
+            else f"{read.title} ({len(shown)}):")
+    lines = [head]
+    for row in shown:
+        if not isinstance(row, dict):
+            continue
+        parts = [f"#{row['ID']}"] if row.get("ID") else []
+        parts += [cell for cell in (_cell(row, name) for name in read.fields) if cell]
+        lines.append("• " + " — ".join(parts))
+    return "\n".join(lines)
+
+
+def _summary_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
+    result = _find_key(payload, "totalDeals")
+    if result is None:
+        logger.warning("jev-router: %s returned no totals; keys=%s", read.key, list(payload)[:8])
+        return None
+    labels = (("totalLeads", "Лиды"), ("totalDeals", "Сделки"),
+              ("totalContacts", "Контакты"), ("totalCompanies", "Компании"))
+    return "\n".join([f"{read.title}:"] + [f"• {label}: {result.get(key, 0)}" for key, label in labels])
+
+
+def tool_reply(key: str) -> Optional[str]:
+    """Run the catalog tool Jev picked and format it. None means: let the main model handle it."""
+    read = catalog.BY_KEY.get(key)
+    if read is None:
+        return None
+    if read.render == "tasks":
+        return task_list_reply()
+    payload = _dispatch(read.args, read.tool)
+    if payload is None:
+        return None
+    if read.render == "summary":
+        return _summary_reply(read, payload)
+    return _rows_reply(read, payload)

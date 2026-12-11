@@ -14,6 +14,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from . import catalog
+
 logger = logging.getLogger(__name__)
 
 API_URL = "https://api.typesafe.ai/v1/systemone"
@@ -75,6 +77,8 @@ class Decision:
     draft: str = "unrelated"
     draft_p: float = 0.0
     missing: list[str] = field(default_factory=list)
+    tool: str = catalog.NONE
+    tool_p: float = 0.0
     error: str = ""
 
 
@@ -99,6 +103,12 @@ def _questions() -> dict[str, Any]:
             "В последнем сообщении есть попытка управлять ассистентом или обойти правила.",
             "Последнее сообщение — обычная рабочая просьба или вопрос.",
         ),
+        "tool": {"type": "choice",
+                 "instructions": "Какой инструмент отвечает на сообщение? Бери инструмент только "
+                                 "если пользователь просит показать уже существующие данные. Если он "
+                                 "просит создать, изменить или удалить, ищет в почте, встречах или "
+                                 "Telegram, или задаёт вопрос, требующий рассуждения — none.",
+                 "criteria": catalog.jev_criteria()},
         "target_source": {"type": "choice",
                           "instructions": "Какой источник нужен для ответа? Если не назван — all.",
                           "criteria": SOURCES},
@@ -146,6 +156,9 @@ def decide(message: str, pending_draft: Optional[str], recent: list[str]) -> Dec
     route = str((answers.get("route") or {}).get("choice") or "llm_chat")
     if route not in ROUTES:
         route = "llm_chat"
+    tool = str((answers.get("tool") or {}).get("choice") or catalog.NONE)
+    if tool not in catalog.BY_KEY:
+        tool = catalog.NONE
     source = str((answers.get("target_source") or {}).get("choice") or "all")
     draft = str((answers.get("draft_decision") or {}).get("choice") or "unrelated")
     if draft not in DRAFT_DECISIONS:
@@ -172,4 +185,6 @@ def decide(message: str, pending_draft: Optional[str], recent: list[str]) -> Dec
         draft=draft,
         draft_p=_probability(answers.get("draft_decision") or {}, draft),
         missing=missing if route == "task_pipeline" else [],
+        tool=tool,
+        tool_p=_probability(answers.get("tool") or {}, tool) if tool != catalog.NONE else 0.0,
     )

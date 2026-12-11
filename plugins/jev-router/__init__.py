@@ -14,7 +14,7 @@ import logging
 import time
 from typing import Any, Optional
 
-from . import direct, history, jev, policy, sources
+from . import catalog, direct, history, jev, policy, sources
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,8 @@ _decisions: dict[str, tuple[float, jev.Decision]] = {}
 
 ROUTE_HINTS = {
     "direct_bitrix_read":
-        "Jev routing: Bitrix24 read. Use read-only bx24_* calls. Do not create or change anything.",
+        "Jev routing: Bitrix24 read. Pick the tool by name from this list and call it read-only: "
+        "{tools}. Do not create or change anything.",
     "direct_source_search":
         "Jev routing: search sources ({source}). Mail: himalaya-gmail skill. Meetings: "
         "meeting-transcripts skill. Telegram: session_search. Bitrix: read-only bx24_*. Cite the "
@@ -57,7 +58,7 @@ def _route_hint(decision: jev.Decision) -> Optional[str]:
     missing = ""
     if decision.missing:
         missing = f"Missing: {', '.join(decision.missing)}. Ask ONE clarifying question first. "
-    return template.format(source=decision.source, missing=missing)
+    return template.format(source=decision.source, missing=missing, tools=catalog.hint_list())
 
 
 def _decide(sender: str, message: str, pending: Optional[str], history: list[str]) -> jev.Decision:
@@ -71,9 +72,10 @@ def _decide(sender: str, message: str, pending: Optional[str], history: list[str
     decision = jev.decide(message, pending, history)
     _decisions[key] = (now, decision)
     logger.info(
-        "jev-router route=%s p=%.2f inj=%.2f draft=%s(%.2f) source=%s missing=%s error=%s",
-        decision.route, decision.route_p, decision.injection_p, decision.draft, decision.draft_p,
-        decision.source, ",".join(decision.missing) or "-", decision.error or "-",
+        "jev-router route=%s p=%.2f tool=%s(%.2f) inj=%.2f draft=%s(%.2f) source=%s missing=%s error=%s",
+        decision.route, decision.route_p, decision.tool, decision.tool_p, decision.injection_p,
+        decision.draft, decision.draft_p, decision.source, ",".join(decision.missing) or "-",
+        decision.error or "-",
     )
     return decision
 
@@ -83,12 +85,18 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
     if not isinstance(text, str) or not text.strip():
         return None
     sender = str((source or {}).get("user_id") or "default") if isinstance(source, dict) else "default"
-    decision = _decide(sender, text, policy.pending_draft(sender), [])
-    if decision.route_p < jev.ROUTE_THRESHOLD or decision.injection_p >= jev.DECISION_THRESHOLD:
+    pending = policy.pending_draft(sender)
+    if pending:
+        return None  # a draft is waiting for a decision; the agent turn handles it
+    decision = _decide(sender, text, None, [])
+    if decision.injection_p >= jev.DECISION_THRESHOLD:
         return None
-    if decision.route == "direct_bitrix_read":
-        kind, reply = "bitrix_tasks", direct.task_list_reply()
-    elif decision.route == "direct_source_search":
+    confident_route = decision.route_p >= jev.ROUTE_THRESHOLD
+    if confident_route and decision.route in ("task_pipeline", "draft_response"):
+        return None  # never answer a write request with a read
+    if decision.tool != catalog.NONE and decision.tool_p >= jev.ROUTE_THRESHOLD:
+        kind, reply = f"tool_{decision.tool}", direct.tool_reply(decision.tool)
+    elif confident_route and decision.route == "direct_source_search":
         kind, reply = f"source_{decision.source}", sources.search_reply(text, decision.source)
     else:
         return None

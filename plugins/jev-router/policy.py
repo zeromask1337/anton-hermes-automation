@@ -34,6 +34,10 @@ READ_METHOD_PREFIXES = (
     "get", "list", "fields", "search", "count", "current", "status", "check", "summary", "info",
     "find", "view", "history",
 )
+READ_ACTION_RE = re.compile(
+    r"^(get|list|search|count|fields|status|info|history|current|recent|view|find|check)"
+    r"|_(list|get|search|fields|count|status|info|history)$"
+)
 CREATE_ACTIONS = {"add", "create"}
 NO_ARG_READS = {"bx24_health", "bx24_crm_summary"}
 EMAIL_SEND = re.compile(r"\bhimalaya\b[^|;&\n]*\b(send|reply|forward)\b")
@@ -69,7 +73,7 @@ def classify(tool: str, args: Any) -> Optional[Op]:
         if not action:
             kind = "read" if name in NO_ARG_READS else "write"
             return Op(kind, name, name)
-        kind = "read" if action in READ_ACTIONS else "write"
+        kind = "read" if action in READ_ACTIONS or READ_ACTION_RE.search(action) else "write"
         return Op(kind, f"{name[len('bx24_'):]}.{action}", name, create=action in CREATE_ACTIONS)
 
     return None
