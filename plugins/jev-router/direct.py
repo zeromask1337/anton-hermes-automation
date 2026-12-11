@@ -188,9 +188,11 @@ def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
         logger.warning("jev-router: %s returned no rows; keys=%s", read.key, list(payload)[:8])
         return None
     rows = result["rows"]
-    if not rows:
-        return f"{read.title}: данных нет."
     total = result.get("total")
+    if not rows:
+        if isinstance(total, int) and total > 0:
+            return f"{read.title}: записей {total}, но сервер не отдал список."
+        return f"{read.title}: данных нет."
     shown = rows[:LIMIT]
     head = (f"{read.title} (показаны {len(shown)} из {total}):" if isinstance(total, int) and total > len(shown)
             else f"{read.title} ({len(shown)}):")
