@@ -39,10 +39,10 @@ def is_task_list(message: str) -> bool:
 
 
 def _dispatch(args: dict[str, Any]) -> Optional[dict[str, Any]]:
-    from tools.registry import registry
-
     context = contextvars.copy_context()
     try:
+        from tools.registry import registry
+
         raw = _pool.submit(context.run, registry.dispatch, TOOL, args).result(timeout=30)
     except Exception:
         logger.warning("jev-router: direct dispatch failed", exc_info=True)
@@ -86,6 +86,49 @@ def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
         if found is not None:
             return found
     return None
+
+
+STOP_WORDS = {
+    "создай", "создать", "создайте", "задачу", "задача", "задачи", "поставь", "поставить",
+    "сделай", "нужно", "надо", "письму", "письмо", "письма", "почте", "чате", "создать",
+    "пожалуйста", "новую", "новая", "который", "которая", "конвейера", "битрикс", "битриксе",
+}
+
+
+def title_stems(message: str) -> list[str]:
+    stems: list[str] = []
+    for word in re.findall(r"[0-9a-zа-яё][0-9a-zа-яё-]{4,}", message.lower()):
+        if word in STOP_WORDS:
+            continue
+        stem = word[: min(6, max(5, len(word) - 2))]
+        if stem not in stems:
+            stems.append(stem)
+    return stems[:3]
+
+
+def duplicate_check(message: str) -> Optional[tuple[list[str], list[dict[str, Any]]]]:
+    stems = title_stems(message)
+    if not stems:
+        return stems, []
+    found: dict[str, dict[str, Any]] = {}
+    for stem in stems:
+        payload = _dispatch({
+            "method": "tasks.task.list",
+            "params": {
+                "filter": {"%TITLE": stem},
+                "select": ["ID", "TITLE", "STATUS", "RESPONSIBLE_ID"],
+                "order": {"ID": "DESC"},
+                "start": 0,
+            },
+        })
+        result = _find_tasks(payload) if payload else None
+        if result is None:
+            return None
+        for task in result["tasks"][:20]:
+            found.setdefault(str(task.get("id")), {
+                "id": task.get("id"), "title": task.get("title"), "status": task.get("status"),
+            })
+    return stems, list(found.values())
 
 
 def task_list_reply() -> Optional[str]:

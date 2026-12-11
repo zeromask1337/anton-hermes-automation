@@ -14,7 +14,7 @@ import logging
 import time
 from typing import Any, Optional
 
-from . import direct, jev, policy
+from . import direct, history, jev, policy
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,9 @@ ROUTE_HINTS = {
         "source and date for each finding. Say so if nothing was found.",
     "task_pipeline":
         "Jev routing: new task. Draft only: title, assignee, deadline, project, source. {missing}"
-        "Run a duplicate check first (read by title). Show the draft and ask for approval. Do not "
-        "create or change anything before approval.",
+        "The duplicate check is already done in code (see the next note). Use at most 3 tool calls. "
+        "If the source (email, chat) can't be read, say so and ask the user to paste it. Show the draft "
+        "and ask for approval. Do not create or change anything before approval.",
     "digest_control":
         "Jev routing: digest. Build a Markdown digest from Gmail (himalaya-gmail), meetings "
         "(meeting-transcripts), Telegram (session_search) and Bitrix24 (overdue tasks, open deals, "
@@ -91,6 +92,7 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
     if not reply:
         return None
     policy.audit({"session": session_key, "op": "direct_task_list", "outcome": "ok"})
+    history.record_reply(session_key, reply)
     logger.info("jev-router direct task list answered without LLM")
     return {"action": "handled", "reply": reply}
 
@@ -128,10 +130,29 @@ def on_pre_llm_call(user_message: str = "", session_id: str = "", sender_id: str
         hint = _route_hint(decision)
         if hint:
             lines.append(hint)
+        if decision.route == "task_pipeline":
+            lines.extend(_duplicate_lines(user_message, current))
 
     if not lines:
         return None
     return {"context": "\n".join(lines)}
+
+
+def _duplicate_lines(message: str, current: dict[str, Any]) -> list[str]:
+    checked = direct.duplicate_check(message)
+    if checked is None:
+        return ["Code duplicate check could not run. Run one bx24 task search by title yourself before "
+                "creating anything."]
+    stems, tasks = checked
+    if not stems:
+        return ["Code duplicate check: no usable title words in the request."]
+    current["reads"].add("bx24_call:tasks.task")
+    words = ", ".join(stems)
+    if not tasks:
+        return [f"Code duplicate check (title words {words}): no existing tasks match. Do not repeat it."]
+    listing = "; ".join(f"#{t['id']} {t['title']} (status {t['status']})" for t in tasks[:8])
+    return [f"Code duplicate check (title words {words}): possible duplicates: {listing}. Do not repeat "
+            "the search. Say which ones look like duplicates before asking to create."]
 
 
 def on_post_llm_call(session_id: str = "", assistant_response: str = "", **_: Any) -> None:
