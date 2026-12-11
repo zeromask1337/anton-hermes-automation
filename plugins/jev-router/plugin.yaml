@@ -1,0 +1,12 @@
+name: jev-router
+version: "0.3.0"
+description: "Jev (System One) triage before every turn: six direct reads, prompt-injection block, disk-backed write confirmation with Telegram buttons."
+author: "anton-hermes-automation"
+provides_hooks:
+  - pre_gateway_dispatch
+  - post_gateway_admission
+  - pre_llm_call
+  - transform_llm_output
+  - post_llm_call
+  - pre_tool_call
+  - post_tool_call

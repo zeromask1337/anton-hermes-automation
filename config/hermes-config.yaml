@@ -23,6 +23,11 @@ mcp_servers:
       BX24_CONFIRM_DESTRUCTIVE: "true"
       BX24_AUDIT_LOG: "/opt/data/bitrix24-audit.jsonl"
 
+# Jev (System One) triage before every turn and approval gate for Bitrix24 writes (plugins/jev-router).
+plugins:
+  enabled:
+    - jev-router
+
 # Browser workspace served by the gateway.
 webapp:
   enabled: true

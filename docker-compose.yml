@@ -16,6 +16,7 @@ x-hermes: &hermes
   volumes:
     - ./data/hermes:/opt/data
     - ./meetings:/opt/meetings:ro
+    - ./plugins/jev-router:/opt/data/plugins/jev-router:ro
 
 services:
   gateway:
