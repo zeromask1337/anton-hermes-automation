@@ -63,28 +63,32 @@ def _deadline(value: Any) -> str:
         return "без срока"
 
 
-def _find_tasks(node: Any, depth: int = 0) -> Optional[dict[str, Any]]:
+def _find_tasks(node: Any, depth: int = 0, parent_total: Optional[int] = None) -> Optional[dict[str, Any]]:
     if depth > 6:
         return None
     if isinstance(node, str):
         try:
-            return _find_tasks(json.loads(node), depth + 1)
+            return _find_tasks(json.loads(node), depth + 1, parent_total)
         except ValueError:
             return None
     if isinstance(node, dict):
+        own_total = node.get("total") if isinstance(node.get("total"), int) else parent_total
         if isinstance(node.get("tasks"), list):
+            if own_total is not None and not isinstance(node.get("total"), int):
+                return {**node, "total": own_total}
             return node
         if isinstance(node.get("rows"), list) and any(
             isinstance(r, dict) and ("responsible" in r or "deadline" in r) for r in node["rows"][:3]
         ):
-            return {"tasks": node["rows"], "total": node.get("total")}
+            return {"tasks": node["rows"], "total": own_total}
         children: Any = node.values()
     elif isinstance(node, list):
+        own_total = parent_total
         children = node
     else:
         return None
     for child in children:
-        found = _find_tasks(child, depth + 1)
+        found = _find_tasks(child, depth + 1, own_total)
         if found is not None:
             return found
     return None
@@ -134,7 +138,8 @@ def duplicate_check(message: str) -> Optional[tuple[list[str], list[dict[str, An
     return stems, list(found.values())
 
 
-def task_list_reply() -> Optional[str]:
+def task_list_reply(limit: Optional[int] = None) -> Optional[str]:
+    cap = min(LIMIT, max(1, limit)) if isinstance(limit, int) and limit > 0 else LIMIT
     payload = _dispatch({
         "method": "tasks.task.list",
         "params": {
@@ -156,7 +161,7 @@ def task_list_reply() -> Optional[str]:
     total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
     body: list[str] = []
     used = 0
-    for task in tasks[:LIMIT]:
+    for task in tasks[:cap]:
         tid = task.get("id") or task.get("ID")
         title = task.get("title") or task.get("TITLE")
         deadline = task.get("deadline") or task.get("DEADLINE")
@@ -208,7 +213,8 @@ def _cell(row: dict[str, Any], name: str) -> str:
     return text
 
 
-def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
+def _rows_reply(read: catalog.Read, payload: dict[str, Any], limit: Optional[int] = None) -> Optional[str]:
+    cap = min(LIMIT, max(1, limit)) if isinstance(limit, int) and limit > 0 else LIMIT
     result = _find_key(payload, "rows")
     if result is None or not isinstance(result.get("rows"), list):
         logger.warning("jev-router: %s returned no rows; keys=%s", read.key, list(payload)[:8])
@@ -221,7 +227,7 @@ def _rows_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]:
         return f"{read.title}: данных нет."
     lines: list[str] = []
     used = 0
-    for row in rows[:LIMIT]:
+    for row in rows[:cap]:
         if not isinstance(row, dict):
             continue
         rid = row.get("ID") or row.get("id")
@@ -261,6 +267,16 @@ def extract_ids(message: str) -> list[str]:
         if token not in found:
             found.append(token)
     return found[:3]
+
+
+def extract_limit(message: str) -> Optional[int]:
+    """Requested item count (e.g. '30 задач', 'топ 10', 'последние 5')."""
+    cleaned = re.sub(r"битрикс24|bx24", "", message.lower())
+    for token in re.findall(r"(?<![\d.\-/#№])(\d{1,3})(?![\d.\-/])", cleaned):
+        val = int(token)
+        if 1 <= val <= LIMIT:
+            return val
+    return None
 
 
 def _find_record(node: Any, wanted: str, depth: int = 0) -> Optional[dict[str, Any]]:
@@ -312,7 +328,7 @@ def _detail_reply(read: catalog.Read, record_id: str) -> Optional[str]:
     return "\n".join(lines) if len(lines) > 1 else None
 
 
-def tool_reply(key: str, record_id: Optional[str] = None) -> Optional[str]:
+def tool_reply(key: str, record_id: Optional[str] = None, limit: Optional[int] = None) -> Optional[str]:
     """Run the catalog tool Jev picked and format it. None means: let the main model handle it."""
     read = catalog.BY_KEY.get(key)
     if read is None:
@@ -322,10 +338,10 @@ def tool_reply(key: str, record_id: Optional[str] = None) -> Optional[str]:
         if detail:
             return detail
     if read.render == "tasks":
-        return task_list_reply()
+        return task_list_reply(limit=limit)
     payload = _dispatch(read.args, read.tool)
     if payload is None:
         return None
     if read.render == "summary":
         return _summary_reply(read, payload)
-    return _rows_reply(read, payload)
+    return _rows_reply(read, payload, limit=limit)

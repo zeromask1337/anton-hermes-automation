@@ -85,9 +85,9 @@ def _decide(sender: str, message: str, pending: Optional[str], recent: list[str]
     decision = jev.decide(message, pending, recent)
     _decisions[key] = (now, decision)
     logger.info(
-        "jev-router route=%s(%.2f) tool=%s(%.2f) id=%.2f write=%.2f inj=%.2f draft=%s(%.2f) src=%s missing=%s err=%s",
+        "jev-router route=%s(%.2f) tool=%s(%.2f) id=%.2f limit=%.2f write=%.2f inj=%.2f draft=%s(%.2f) src=%s missing=%s err=%s",
         decision.route, decision.route_p, decision.tool, decision.tool_p,
-        decision.record_id_p, decision.write_intent_p, decision.injection_p,
+        decision.record_id_p, decision.limit_p, decision.write_intent_p, decision.injection_p,
         decision.draft, decision.draft_p, decision.source,
         ",".join(decision.missing) or "-", decision.error or "-",
     )
@@ -146,7 +146,8 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
     if decision.tool != catalog.NONE and decision.tool_p >= jev.ROUTE_THRESHOLD:
         ids = direct.extract_ids(text) if decision.record_id_p >= 0.5 else []
         record_id = ids[0] if ids else None
-        kind, reply = f"tool_{decision.tool}", direct.tool_reply(decision.tool, record_id)
+        limit = direct.extract_limit(text) if (not record_id and decision.limit_p >= 0.5) else None
+        kind, reply = f"tool_{decision.tool}", direct.tool_reply(decision.tool, record_id, limit=limit)
     # 5. Direct source search (Gmail, meetings, Bitrix titles) — zero LLM calls.
     elif confident_route and decision.route == "direct_source_search":
         kind, reply = f"source_{decision.source}", sources.search_reply(text, decision.source)
