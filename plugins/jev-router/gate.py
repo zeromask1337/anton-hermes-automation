@@ -4,7 +4,8 @@ Every Bitrix24 write and email send passes one gate:
 1. Prompt-injected turns are blocked.
 2. Creates require a same-entity read in the turn (a duplicate check or an agent read).
 3. Unconfirmed writes are held, persisted to ``$HERMES_HOME/jev/state.json`` for one sender,
-   and presented as a Telegram confirmation card or a text question.
+   and presented as a Telegram confirmation card or a text question. A confirmation lives
+   for ``PENDING_TTL_SECS`` seconds, then expires on its own.
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ logger = logging.getLogger(__name__)
 STATE_DIR = Path(os.environ.get("HERMES_HOME", "/opt/data")) / "jev"
 STATE_FILE = STATE_DIR / "state.json"
 AUDIT_FILE = STATE_DIR / "audit.jsonl"
-PENDING_TTL_SECS = 1800
+PENDING_TTL_SECS = 10
+PENDING_TTL = PENDING_TTL_SECS  # legacy alias
 
 READ_ACTIONS = {
     "list", "get", "fields", "search", "current", "summary", "count", "counters", "status", "info",
@@ -201,6 +203,22 @@ def claim_by_card(card_id: str, sender: str) -> tuple[Optional[dict[str, Any]], 
             logger.warning("jev-router: pending state write failed", exc_info=True)
         return {**entry, "sender": str(key)}, None
     return None, "missing"
+
+
+def expire_card(card_id: str) -> Optional[dict[str, Any]]:
+    """Atomically drop a still-pending card and return its entry, or ``None`` when resolved."""
+    state = _load_state()
+    for key, entry in list(state.items()):
+        if not isinstance(entry, dict) or str(entry.get("card_id")) != str(card_id):
+            continue
+        state.pop(key, None)
+        try:
+            _save_state(state)
+        except OSError:
+            logger.warning("jev-router: pending state write failed", exc_info=True)
+            return None
+        return {**entry, "sender": str(key)}
+    return None
 
 
 def clear_pending(sender: str) -> None:
@@ -420,6 +438,16 @@ def _verb_and_icon(op: dict[str, Any], label: str) -> tuple[str, str]:
     return kind, icon
 
 
+def ttl_hint() -> str:
+    """Short footer that tells the user the card is time-limited."""
+    try:
+        secs = float(PENDING_TTL_SECS)
+    except (TypeError, ValueError):
+        return ""
+    human = str(int(secs)) if secs.is_integer() else f"{secs:g}"
+    return f"⏱ {human} сек. на подтверждение"
+
+
 def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] = None,
                        with_buttons: bool = False) -> str:
     """Rich Russian confirmation card; omit the text-approval hint when buttons are attached."""
@@ -495,7 +523,8 @@ def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] =
     if len(text) > 3400:
         text = text[:3399] + "…"
     if with_buttons:
-        return text
+        hint = ttl_hint()
+        return f"{text}\n{hint}" if hint else text
     return text + "\nОтветьте «да», чтобы выполнить, или «нет», чтобы отменить."
 
 

@@ -142,6 +142,7 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
     if pending:
         if decision.pending_action_p >= jev.DECISION_THRESHOLD and decision.pending_action == "approve":
             if buttons.supported(op):
+                buttons.cancel_timer(str(pending.get("card_id") or ""))
                 gate.clear_pending(sender)
                 payload = fastpath.execute_confirmed(op)
                 reply = "✅ Выполнено." if payload is not None else "❌ Не выполнено: Bitrix24 вернул ошибку."
@@ -154,8 +155,9 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
             # Non-Bitrix (e.g. terminal email send): pre_llm_call injects the exact call.
             return None
         if decision.pending_action_p >= jev.DECISION_THRESHOLD and decision.pending_action == "reject":
+            buttons.cancel_timer(str(pending.get("card_id") or ""))
             gate.clear_pending(sender)
-            reply = "Отменено."
+            reply = "❌ Отменено."
             gate.audit({"session": session_key, "op": op.get("label"), "outcome": "rejected_by_text"})
             history.record_turn(session_key, text, reply)
             return {"action": "handled", "reply": reply}
@@ -190,6 +192,7 @@ def on_pre_llm_call(user_message: str = "", session_id: str = "", sender_id: str
 
     if (pending and decision.pending_action_p >= jev.DECISION_THRESHOLD
             and decision.pending_action == "approve" and op and not buttons.supported(op)):
+        buttons.cancel_timer(str(pending.get("card_id") or ""))
         gate.clear_pending(sender)
         current["approved"] = True
         call = json.dumps({"tool": op.get("tool"), "args": op.get("args")}, ensure_ascii=False)
