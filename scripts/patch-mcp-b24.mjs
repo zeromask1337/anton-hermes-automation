@@ -218,4 +218,40 @@ patch(
   'info: { restMethod: "user.get", httpVerb: "GET", pathParams: ["id"], rename: { id: "ID" } },'
 );
 
+// tasks.task.list returns its rows under `result.tasks`; extractRows only looked at
+// items/list/result, so bx24_tasks list answered with 0 rows while reporting the real total.
+patch(
+  "../api-client.js",
+  `        if (Array.isArray(obj.result))
+            return obj.result;`,
+  `        if (Array.isArray(obj.result))
+            return obj.result;
+        if (Array.isArray(obj.tasks))
+            return obj.tasks;`
+);
+
+// bizproc.workflow.instances.list does not exist; the method is bizproc.workflow.instance.list.
+patch(
+  "biz/workflows.js",
+  'instance_list: { restMethod: "bizproc.workflow.instances.list", httpVerb: "GET", isList: true, queryParams: ["filter", "select", "order", "start"] },',
+  'instance_list: { restMethod: "bizproc.workflow.instance.list", httpVerb: "GET", isList: true, queryParams: ["filter", "select", "order", "start"] },'
+);
+
+// telephony.externalLine.list does not exist; telephony.externalLine.get lists the lines.
+patch(
+  "biz/telephony.js",
+  'externalLine_list: { restMethod: "telephony.externalLine.list", httpVerb: "GET" },',
+  'externalLine_list: { restMethod: "telephony.externalLine.get", httpVerb: "GET", isList: true },'
+);
+
+// im.user.list does not exist; portal users come from user.get.
+patch(
+  "collab/im.js",
+  'user_list: { restMethod: "im.user.list", httpVerb: "GET", queryParams: ["IDS", "LAST_ID", "LIMIT"] },',
+  'user_list: { restMethod: "user.get", httpVerb: "GET", isList: true, queryParams: ["filter", "select", "order", "start"] },'
+);
+
+// Not fixable here: mail.message.list and im.conference.list have no REST method on this
+// portal (404 even through bx24_call, which uses the same OAuth scopes).
+
 console.log(`patched ${edits.length} files`);

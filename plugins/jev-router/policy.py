@@ -119,6 +119,15 @@ def _save_state(state: dict[str, Any]) -> None:
     os.replace(tmp, STATE_FILE)
 
 
+def pending_op(sender: str) -> Optional[dict[str, Any]]:
+    """The tool call waiting for the user's yes/no, stored with the confirmation text."""
+    entry = _load_state().get(sender)
+    if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
+        return None
+    op = entry.get("op")
+    return op if isinstance(op, dict) and op.get("tool") else None
+
+
 def pending_draft(sender: str) -> Optional[str]:
     entry = _load_state().get(sender)
     if not isinstance(entry, dict) or time.time() - float(entry.get("ts", 0)) > DRAFT_TTL_SECS:
@@ -127,10 +136,10 @@ def pending_draft(sender: str) -> Optional[str]:
     return text if isinstance(text, str) and text.strip() else None
 
 
-def set_pending_draft(sender: str, text: Optional[str]) -> None:
+def set_pending_draft(sender: str, text: Optional[str], op: Optional[dict[str, Any]] = None) -> None:
     state = _load_state()
     if text and text.strip():
-        state[sender] = {"text": text[:6000], "ts": time.time()}
+        state[sender] = {"text": text[:6000], "ts": time.time(), "op": op}
     else:
         state.pop(sender, None)
     try:
@@ -147,6 +156,7 @@ def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict
         "approved": False,
         "reads": set(),
         "writes": 0,
+        "blocked": None,
     }
     _turns[session_id] = turn
     return turn
@@ -159,8 +169,21 @@ def end_turn(session_id: str) -> Optional[dict[str, Any]]:
 def turn(session_id: str) -> dict[str, Any]:
     return _turns.setdefault(session_id, {
         "sender": "default", "route": "llm_chat", "injected": False,
-        "approved": False, "reads": set(), "writes": 0,
+        "approved": False, "reads": set(), "writes": 0, "blocked": None,
     })
+
+
+def blocked_write(session_id: str) -> Optional[dict[str, Any]]:
+    return _turns.get(session_id, {}).get("blocked")
+
+
+def mark_approved(session_id: str, op: Optional[dict[str, Any]]) -> None:
+    """An approved create has already passed the duplicate check when it was first drafted."""
+    if not op:
+        return
+    classified = classify(str(op.get("tool") or ""), op.get("args"))
+    if classified is not None and classified.create:
+        turn(session_id)["reads"].add(classified.key)
 
 
 def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
@@ -178,11 +201,72 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
                 "message": "Blocked: run a duplicate check first (read the same entity by title in this turn)."}
     if current["approved"]:
         return None
-    return {
-        "action": "approve",
-        "message": f"Approve {op.label}? {_summary(args)}",
-        "rule_key": f"jev-router:{op.label}",
+    # No Hermes approval prompt: the write is held, and the plugin asks the user in its own words.
+    current["blocked"] = {
+        "tool": tool,
+        "args": args if isinstance(args, dict) else {},
+        "label": op.label,
+        "create": op.create,
     }
+    audit({"session": session_id, "op": op.label, "outcome": "held", "reason": "needs_confirmation"})
+    return {
+        "action": "block",
+        "message": (f"Not executed: {op.label} needs the user's confirmation. Do not call it again in this "
+                    "turn and do not say it was done. The system asks the user itself."),
+    }
+
+
+ENTITY_RU = {
+    "bx24_tasks": "задачу", "bx24_crm_deals": "сделку", "bx24_crm_leads": "лид",
+    "bx24_crm_contacts": "контакт", "bx24_crm_companies": "компанию", "bx24_crm_invoices": "счёт",
+    "bx24_crm_quotes": "коммерческое предложение", "bx24_crm_activities": "дело CRM",
+    "bx24_crm_products": "товар", "bx24_projects": "проект", "bx24_users": "сотрудника",
+    "bx24_hr": "сотрудника", "bx24_departments": "отдел", "bx24_im": "сообщение",
+    "bx24_im_chat": "чат", "bx24_disk": "файл", "bx24_calendar": "событие календаря",
+    "bx24_lists": "элемент списка", "bx24_workflows": "бизнес-процесс", "bx24_mail": "письмо",
+    "bx24_smart_processes": "элемент смарт-процесса", "bx24_openlines": "открытую линию",
+    "tasks.task": "задачу", "crm.deal": "сделку", "crm.lead": "лид", "crm.contact": "контакт",
+    "crm.company": "компанию", "crm.item": "счёт", "user": "сотрудника", "sonet_group": "проект",
+    "task.commentitem": "комментарий", "im.message": "сообщение", "disk.file": "файл",
+}
+VERB_RU = {
+    "add": "Создать", "create": "Создать", "delete": "Удалить", "update": "Изменить",
+    "send": "Отправить", "complete": "Завершить", "start": "Начать", "delegate": "Делегировать",
+    "terminate": "Остановить", "kill": "Остановить", "invite": "Пригласить", "dismiss": "Уволить",
+}
+
+
+def _details(args: dict[str, Any]) -> str:
+    payload = args.get("params") if isinstance(args.get("params"), dict) else args
+    fields = payload.get("fields") if isinstance(payload.get("fields"), dict) else payload
+    parts: list[str] = []
+    for key in ("TITLE", "NAME", "SUBJECT", "title"):
+        value = fields.get(key)
+        if value:
+            parts.append(f"«{value}»")
+            break
+    for key in ("RESPONSIBLE_ID", "DEADLINE", "ID", "id", "taskId", "CHAT_ID"):
+        value = fields.get(key) if key in fields else payload.get(key)
+        if value not in (None, ""):
+            parts.append(f"{key}: {value}")
+    return ", ".join(parts)
+
+
+def confirmation_text(blocked: dict[str, Any]) -> str:
+    """The question the user sees instead of the tool-call approval prompt."""
+    tool = str(blocked.get("tool") or "")
+    label = str(blocked.get("label") or "")
+    if label == "email send":
+        head = "Отправить письмо"
+    else:
+        name = tool.rsplit("__", 1)[-1]
+        prefix, _, action = label.rpartition(".")
+        entity = ENTITY_RU.get(prefix if name == "bx24_call" else name) or f"объект {prefix or name}"
+        head = f"{VERB_RU.get(action.lower(), 'Выполнить')} {entity}"
+    details = _details(blocked.get("args") or {})
+    if details:
+        head = f"{head} {details}"
+    return f"Подтвердите действие: {head}.\nОтветьте «да», чтобы выполнить, или «нет», чтобы отменить."
 
 
 def record(tool: str, args: Any, session_id: str, result: Any) -> None:

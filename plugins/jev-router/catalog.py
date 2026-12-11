@@ -7,7 +7,7 @@ live here, so a picked tool can never write. Anything not in this list goes to t
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 
 NONE = "none"
 
@@ -21,6 +21,7 @@ class Read:
     args: dict[str, Any] = field(default_factory=dict)
     fields: tuple[str, ...] = ()
     render: str = "rows"
+    detail: Optional[tuple[str, str, str]] = None  # (tool, action, id param) for a single record
 
 
 MCP = "mcp__bitrix24__"
@@ -36,6 +37,7 @@ READS: tuple[Read, ...] = (
               "params": {"select": ["ID", "TITLE", "DEADLINE", "STATUS", "RESPONSIBLE_ID"],
                          "order": {"ID": "DESC"}, "start": 0}},
         render="tasks",
+        detail=(MCP + "bx24_tasks", "get", "taskId"),
     ),
     Read(
         key="bitrix_employees",
@@ -45,6 +47,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_hr",
         args={"action": "employee_list"},
         fields=("LAST_NAME", "NAME", "EMAIL", "WORK_POSITION"),
+        detail=(MCP + "bx24_hr", "employee_get", "id"),
     ),
     Read(
         key="bitrix_departments",
@@ -54,6 +57,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_departments",
         args={"action": "list"},
         fields=("NAME",),
+        detail=(MCP + "bx24_departments", "get", "id"),
     ),
     Read(
         key="bitrix_projects",
@@ -62,6 +66,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_projects",
         args={"action": "list"},
         fields=("NAME",),
+        detail=(MCP + "bx24_projects", "get", "id"),
     ),
     Read(
         key="bitrix_deals",
@@ -70,6 +75,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_deals",
         args={"action": "list"},
         fields=("TITLE", "STAGE_ID", "OPPORTUNITY", "CURRENCY_ID"),
+        detail=(MCP + "bx24_crm_deals", "get", "id"),
     ),
     Read(
         key="bitrix_leads",
@@ -78,6 +84,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_leads",
         args={"action": "list"},
         fields=("TITLE", "NAME", "LAST_NAME", "STATUS_ID"),
+        detail=(MCP + "bx24_crm_leads", "get", "id"),
     ),
     Read(
         key="bitrix_contacts",
@@ -87,6 +94,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_contacts",
         args={"action": "list"},
         fields=("LAST_NAME", "NAME", "POST", "COMPANY_ID"),
+        detail=(MCP + "bx24_crm_contacts", "get", "id"),
     ),
     Read(
         key="bitrix_companies",
@@ -96,6 +104,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_companies",
         args={"action": "list"},
         fields=("TITLE", "COMPANY_TYPE", "INDUSTRY"),
+        detail=(MCP + "bx24_crm_companies", "get", "id"),
     ),
     Read(
         key="bitrix_activities",
@@ -105,6 +114,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_activities",
         args={"action": "list"},
         fields=("SUBJECT", "TYPE_ID", "START_TIME"),
+        detail=(MCP + "bx24_crm_activities", "get", "id"),
     ),
     Read(
         key="bitrix_crm_summary",
@@ -122,6 +132,7 @@ READS: tuple[Read, ...] = (
         tool=MCP + "bx24_crm_invoices",
         args={"action": "list"},
         fields=("TITLE", "STAGE_ID", "OPPORTUNITY", "CURRENCY_ID"),
+        detail=(MCP + "bx24_crm_invoices", "get", "id"),
     ),
     Read(
         key="bitrix_quotes",

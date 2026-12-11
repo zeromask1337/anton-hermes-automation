@@ -216,11 +216,69 @@ def _summary_reply(read: catalog.Read, payload: dict[str, Any]) -> Optional[str]
     return "\n".join([f"{read.title}:"] + [f"• {label}: {result.get(key, 0)}" for key, label in labels])
 
 
-def tool_reply(key: str) -> Optional[str]:
+def extract_ids(message: str) -> list[str]:
+    """Record numbers in the message: explicit «#42»/«№42» first, then any bare number."""
+    marked = re.findall(r"[#№]\s*(\d{1,9})", message)
+    bare = re.findall(r"(?<![\d.])(\d{1,9})(?![\d.])", message)
+    found: list[str] = []
+    for token in marked + bare:
+        if token not in found:
+            found.append(token)
+    return found[:3]
+
+
+def _find_record(node: Any, wanted: str, depth: int = 0) -> Optional[dict[str, Any]]:
+    """The record dict for `wanted`; tool results nest JSON as strings and wrap records in lists."""
+    if depth > 6:
+        return None
+    if isinstance(node, str):
+        try:
+            return _find_record(json.loads(node), wanted, depth + 1)
+        except ValueError:
+            return None
+    if isinstance(node, dict):
+        if str(node.get("ID") or node.get("id") or "") == wanted:
+            return node
+        children: Any = list(node.values())
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = _find_record(child, wanted, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _detail_reply(read: catalog.Read, record_id: str) -> Optional[str]:
+    tool, action, param = read.detail  # type: ignore[misc]
+    payload = _dispatch({"action": action, param: record_id}, tool)
+    if payload is None:
+        return None
+    record = _find_record(payload, str(record_id))
+    if record is None:
+        logger.info("jev-router: %s has no record %s", read.key, record_id)
+        return None
+    lines = [f"{read.title} #{record_id}:"]
+    for key, value in record.items():
+        if len(lines) >= 14:
+            break
+        if value in (None, "", [], {}) or isinstance(value, (dict, list)):
+            continue
+        lines.append(f"• {key}: {_cell(record, key)}")
+    return "\n".join(lines) if len(lines) > 1 else None
+
+
+def tool_reply(key: str, record_id: Optional[str] = None) -> Optional[str]:
     """Run the catalog tool Jev picked and format it. None means: let the main model handle it."""
     read = catalog.BY_KEY.get(key)
     if read is None:
         return None
+    if record_id and read.detail:
+        detail = _detail_reply(read, str(record_id))
+        if detail:
+            return detail
     if read.render == "tasks":
         return task_list_reply()
     payload = _dispatch(read.args, read.tool)

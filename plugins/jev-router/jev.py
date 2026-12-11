@@ -79,6 +79,7 @@ class Decision:
     missing: list[str] = field(default_factory=list)
     tool: str = catalog.NONE
     tool_p: float = 0.0
+    record_id_p: float = 0.0
     error: str = ""
 
 
@@ -116,6 +117,11 @@ def _questions() -> dict[str, Any]:
                            "instructions": "Если в pending_draft есть черновик, что пользователь делает с ним? "
                                            "Если черновика нет — unrelated.",
                            "criteria": DRAFT_DECISIONS},
+        "names_record_id": noul(
+            "Называет ли сообщение конкретную запись по номеру: «задача 114», «сделка №15», «#42»?",
+            "В сообщении назван номер конкретной записи.",
+            "Номер записи не назван.",
+        ),
         "has_assignee": noul("Назван ли явно ответственный для новой задачи?",
                              "Ответственный назван прямо.", "Ответственный не назван."),
         "has_deadline": noul("Назван ли явно срок для новой задачи?",
@@ -186,5 +192,6 @@ def decide(message: str, pending_draft: Optional[str], recent: list[str]) -> Dec
         draft_p=_probability(answers.get("draft_decision") or {}, draft),
         missing=missing if route == "task_pipeline" else [],
         tool=tool,
+        record_id_p=noul_value("names_record_id"),
         tool_p=_probability(answers.get("tool") or {}, tool) if tool != catalog.NONE else 0.0,
     )
