@@ -15,7 +15,7 @@ import logging
 import time
 from typing import Any, Optional
 
-from . import catalog, direct, history, jev, policy, sources
+from . import buttons, catalog, direct, history, jev, policy, sources
 
 logger = logging.getLogger(__name__)
 
@@ -81,11 +81,18 @@ def _decide(sender: str, message: str, pending: Optional[str], history: list[str
     return decision
 
 
+def on_pre_gateway_dispatch(gateway: Any = None, **_: Any) -> None:
+    if gateway is not None:
+        buttons.capture(gateway)
+    return None
+
+
 def on_post_gateway_admission(text: str = "", source: Any = None, session_key: str = "",
                               **_: Any) -> Optional[dict[str, Any]]:
     if not isinstance(text, str) or not text.strip():
         return None
     sender = str((source or {}).get("user_id") or "default") if isinstance(source, dict) else "default"
+    buttons.remember_chat(sender, source)
     pending = policy.pending_draft(sender)
     if pending:
         return None  # a draft is waiting for a decision; the agent turn handles it
@@ -188,6 +195,8 @@ def on_transform_llm_output(response_text: str = "", session_id: str = "", **_: 
     policy.set_pending_draft(current["sender"], text, blocked)
     policy.audit({"session": session_id, "op": blocked.get("label"), "outcome": "confirmation_sent"})
     logger.info("jev-router asked for confirmation: %s", blocked.get("label"))
+    if buttons.send(text, blocked, current["sender"]):
+        return buttons.SILENT  # the card is already on screen; the gateway sends nothing
     return text
 
 
@@ -212,6 +221,7 @@ def on_post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
 
 
 def register(ctx: Any) -> None:
+    ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)
     ctx.register_hook("post_gateway_admission", on_post_gateway_admission)
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     ctx.register_hook("post_llm_call", on_post_llm_call)
