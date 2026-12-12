@@ -102,8 +102,10 @@ class QueryResult:
     text: str
     qid: str
     has_more: bool = False
+    has_prev: bool = False
     entity: str = ""
     scope: str = "all"
+    prev_scope: str = ""  # list the overdue toggle returns to, when ``scope`` is overdue
     total: int = 0
     rows_count: int = 0
     exportable: bool = False
@@ -393,10 +395,10 @@ def _mail_raw_row(envelope: dict[str, Any]) -> dict[str, str]:
 
 # --- Result building / pagination -------------------------------------------------------
 
-def _render_entry(entry: dict[str, Any], offset: int) -> tuple[str, int, bool]:
+def _render_entry(entry: dict[str, Any], offset: int) -> tuple[str, int, bool, bool]:
     frozen = entry.get("text")
     if frozen is not None:
-        return str(frozen), 0, False
+        return str(frozen), 0, False, False
 
     items = entry.get("items") or []
     available = len(items)
@@ -405,7 +407,7 @@ def _render_entry(entry: dict[str, Any], offset: int) -> tuple[str, int, bool]:
     total = int(entry.get("total") or 0)
     total = max(0, min(total, available)) if available else 0
     if total <= 0:
-        return _fit(f"{prefix}: {empty_text}"), 0, False
+        return _fit(f"{prefix}: {empty_text}"), 0, False, False
 
     size = max(1, int(entry.get("page_size") or DEFAULT_PAGE_SIZE))
     start = max(0, min(offset, total - 1))
@@ -413,20 +415,22 @@ def _render_entry(entry: dict[str, Any], offset: int) -> tuple[str, int, bool]:
     lines = [str(item.get("line") or "") for item in items[start:end]]
     lines = [line for line in lines if line]
     if not lines:
-        return _fit(f"{prefix}: {empty_text}"), 0, False
+        return _fit(f"{prefix}: {empty_text}"), 0, False, False
     header = f"{prefix} ({start + 1}–{end} из {total}):"
-    return _fit(header + "\n" + "\n".join(lines)), len(lines), end < total
+    return _fit(header + "\n" + "\n".join(lines)), len(lines), end < total, start > 0
 
 
 def _result_from_entry(entry: dict[str, Any], offset: int,
                        disambiguate: Optional[list[dict[str, str]]] = None) -> QueryResult:
-    text, rows_count, has_more = _render_entry(entry, offset)
+    text, rows_count, has_more, has_prev = _render_entry(entry, offset)
     return QueryResult(
         text=text,
         qid=str(entry.get("qid") or ""),
         has_more=has_more,
+        has_prev=has_prev,
         entity=str(entry.get("entity") or ""),
         scope=str(entry.get("scope") or "all"),
+        prev_scope=str(entry.get("prev_scope") or ""),
         total=int(entry.get("total") or 0),
         rows_count=rows_count,
         exportable=bool(entry.get("exportable")),
@@ -442,13 +446,16 @@ def _build(*, entity: str, scope: str, spec: dict[str, Any], raw_text: str,
            disambiguate_people: Optional[list[dict[str, str]]] = None) -> QueryResult:
     qid = _new_qid()
     page_size = max(1, int(page_size))
+    # ``prev_scope`` rides along in the spec only while the overdue list is built: peel it
+    # off so the stored spec carries just the query and nothing sees it as a filter.
+    prev_scope = str(spec.pop("prev_scope", "") or "")
     if text is not None:
         entry: dict[str, Any] = {
-            "qid": qid, "entity": entity, "scope": scope, "spec": dict(spec),
-            "raw_text": raw_text, "text": _fit(text), "items": [], "raw_rows": [],
-            "fieldnames": [], "header_prefix": header_prefix, "empty_text": empty_text,
-            "total": 0, "page_size": page_size, "offset": 0, "exportable": False,
-            "ts": time.monotonic(),
+            "qid": qid, "entity": entity, "scope": scope, "prev_scope": prev_scope,
+            "spec": dict(spec), "raw_text": raw_text, "text": _fit(text), "items": [],
+            "raw_rows": [], "fieldnames": [], "header_prefix": header_prefix,
+            "empty_text": empty_text, "total": 0, "page_size": page_size, "offset": 0,
+            "exportable": False, "ts": time.monotonic(),
         }
     else:
         rows = items or []
@@ -458,11 +465,12 @@ def _build(*, entity: str, scope: str, spec: dict[str, Any], raw_text: str,
         fields = [str(name) for name in (fieldnames or
                                          (list(raw_rows[0].keys()) if raw_rows else []))]
         entry = {
-            "qid": qid, "entity": entity, "scope": scope, "spec": dict(spec),
-            "raw_text": raw_text, "text": None, "items": rows, "raw_rows": raw_rows,
-            "fieldnames": fields, "header_prefix": header_prefix, "empty_text": empty_text,
-            "total": total, "page_size": page_size, "offset": max(0, int(offset)),
-            "exportable": bool(exportable and raw_rows), "ts": time.monotonic(),
+            "qid": qid, "entity": entity, "scope": scope, "prev_scope": prev_scope,
+            "spec": dict(spec), "raw_text": raw_text, "text": None, "items": rows,
+            "raw_rows": raw_rows, "fieldnames": fields, "header_prefix": header_prefix,
+            "empty_text": empty_text, "total": total, "page_size": page_size,
+            "offset": max(0, int(offset)), "exportable": bool(exportable and raw_rows),
+            "ts": time.monotonic(),
         }
     _store(qid, entry)
     return _result_from_entry(entry, max(0, int(offset)), disambiguate_people)
@@ -935,6 +943,17 @@ def _execute(spec: dict[str, Any], raw_text: str) -> Optional[QueryResult]:
     if scope not in SCOPE_LABELS:
         scope = "all"
 
+    # Set only by the overdue toggle: the list to return to. It is meaningful solely on an
+    # overdue task list and never becomes an API filter, so drop it everywhere else.
+    prev_scope = str(spec.get("prev_scope") or "").strip().lower()
+    if (entity != "tasks" or scope != "overdue"
+            or prev_scope not in SCOPE_LABELS or prev_scope == "overdue"):
+        prev_scope = ""
+    if prev_scope:
+        spec["prev_scope"] = prev_scope
+    else:
+        spec.pop("prev_scope", None)
+
     source = raw_text if isinstance(raw_text, str) and raw_text.strip() else str(
         spec.get("query_text") or ""
     )
@@ -1072,12 +1091,21 @@ def page_action(qid: str, action: str) -> tuple[Optional[QueryResult], Optional[
 
     if action == "overdue":
         spec = dict(entry.get("spec") or {})
-        spec["scope"] = "all" if str(spec.get("scope") or "all") == "overdue" else "overdue"
+        current = str(entry.get("scope") or spec.get("scope") or "all")
+        if current == "overdue":
+            spec["scope"] = str(entry.get("prev_scope") or "all") or "all"
+            spec.pop("prev_scope", None)
+        else:
+            spec["scope"] = "overdue"
+            spec["prev_scope"] = current
         spec["offset"] = 0
         return execute(spec, str(entry.get("raw_text") or "")), None
 
     if action == "refresh":
         spec = dict(entry.get("spec") or {})
+        prev_scope = str(entry.get("prev_scope") or "")
+        if str(entry.get("scope") or "") == "overdue" and prev_scope:
+            spec["prev_scope"] = prev_scope
         spec["offset"] = 0
         return execute(spec, str(entry.get("raw_text") or "")), None
 

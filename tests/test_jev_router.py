@@ -833,6 +833,22 @@ class QueriesExecuteTests(unittest.TestCase):
         self.assertEqual(result.total, 2)
         self.assertLess(result.text.index("Бюджет Q4"), result.text.index("Обед"))
 
+    def test_page_round_trip(self) -> None:
+        with mock.patch.object(queries.fastpath, "_dispatch", return_value=_tasks_payload(23, total=23)):
+            page = queries.execute({"entity": "tasks"})
+        qid = page.qid
+        for action, span, prev, more in [
+            (None, "1–10", False, True),
+            ("next", "11–20", True, True),
+            ("next", "21–23", True, False),
+            ("prev", "11–20", True, True),
+            ("prev", "1–10", False, True),
+        ]:
+            if action:
+                page, _ = queries.page_action(qid, action)
+            self.assertIn(f"({span} из 23)", page.text)
+            self.assertEqual((page.has_prev, page.has_more), (prev, more))
+
     def test_page_action_next_overdue_file_and_expired(self) -> None:
         calls: list[dict] = []
 
@@ -1037,6 +1053,150 @@ class GateBatchBTests(unittest.TestCase):
         self.assertTrue(callbacks)
         for data in callbacks:
             self.assertLessEqual(len(data.encode("utf-8")), 64, data)
+
+
+class PaginationButtonTests(unittest.TestCase):
+    def test_navigation_rows(self) -> None:
+        back, more, overdue = "⬅️ Назад", "➡️ Ещё", "⏰ Просроченные"
+        for prev, nxt, expected in [
+            (False, True, [[more, overdue]]),
+            (True, True, [[back, more], [overdue]]),
+            (True, False, [[back, overdue]]),
+            (False, False, [[overdue]]),
+        ]:
+            result = queries.QueryResult(text="x", qid="0123456789", entity="tasks",
+                                         has_prev=prev, has_more=nxt)
+            with _fake_telegram():
+                rows = buttons._paged_keyboard(result).inline_keyboard
+            labels = []
+            for row in rows:
+                for button in row:
+                    self.assertLessEqual(len(button.callback_data.encode()), 64)
+                labels.append([b.text for b in row if b.text in (back, more, overdue)])
+            self.assertEqual(list(filter(None, labels)), expected)
+
+    def test_handle_prev(self) -> None:
+        query = mock.AsyncMock()
+        page = queries.QueryResult(text="first", qid="0123456789", has_more=True)
+        with _fake_telegram(), mock.patch.object(queries, "page_action", return_value=(page, None)) as move, \
+                mock.patch.object(buttons, "_edit_query") as edit:
+            asyncio.run(buttons._handle_paged(query, page.qid, "prev"))
+        move.assert_called_once_with(page.qid, "prev")
+        edit.assert_awaited_once()
+        self.assertIn("first", edit.await_args.args[1])
+
+
+# ------------------------------------------------- overdue toggle (prev_scope)
+
+
+def _overdue_button(result: object) -> _FakeBtn:
+    with _fake_telegram():
+        markup = buttons._paged_keyboard(result)
+    for row in markup.inline_keyboard:
+        for button in row:
+            if button.callback_data.endswith(":overdue"):
+                return button
+    raise AssertionError("paged keyboard has no overdue button")
+
+
+class OverdueToggleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        queries._queries.clear()
+        queries._roster = None
+        queries._roster_ts = 0.0
+        self.calls: list[dict] = []
+
+    def _dispatch(self, args: dict, tool: str = fastpath.TOOL) -> dict:
+        self.calls.append(args)
+        return _tasks_payload(3, total=3)
+
+    def _run(self, spec: dict) -> queries.QueryResult:
+        with mock.patch.object(queries.fastpath, "_dispatch", side_effect=self._dispatch):
+            result = queries.execute(spec)
+        self.assertIsNotNone(result)
+        return result
+
+    def _toggle(self, qid: str) -> queries.QueryResult:
+        with mock.patch.object(queries.fastpath, "_dispatch", side_effect=self._dispatch):
+            result, _ = queries.page_action(qid, "overdue")
+        self.assertIsNotNone(result)
+        return result
+
+    def _refresh(self, qid: str) -> queries.QueryResult:
+        with mock.patch.object(queries.fastpath, "_dispatch", side_effect=self._dispatch):
+            result, _ = queries.page_action(qid, "refresh")
+        self.assertIsNotNone(result)
+        return result
+
+    def test_all_to_overdue_and_back(self) -> None:
+        start = self._run({"entity": "tasks"})
+        self.assertEqual((start.scope, start.prev_scope), ("all", ""))
+        self.assertEqual(_overdue_button(start).text, "⏰ Просроченные")
+
+        overdue = self._toggle(start.qid)
+        self.assertEqual((overdue.scope, overdue.prev_scope), ("overdue", "all"))
+        self.assertIn("просроченные", overdue.text)
+        self.assertEqual(_overdue_button(overdue).text, "📋 Все задачи")
+        self.assertEqual(_overdue_button(overdue).callback_data,
+                         f"jev:pg:{overdue.qid}:overdue")
+        # prev_scope lives on the entry only; the stored spec and the API stay clean.
+        self.assertNotIn("prev_scope", queries._queries[overdue.qid]["spec"])
+        self.assertNotIn("prev_scope", self.calls[-1]["params"]["filter"])
+
+        back = self._toggle(overdue.qid)
+        self.assertEqual((back.scope, back.prev_scope), ("all", ""))
+        self.assertEqual(_overdue_button(back).text, "⏰ Просроченные")
+
+    def test_filtered_scope_returns_to_previous_scope(self) -> None:
+        start = self._run({"entity": "tasks", "scope": "today"})
+        self.assertEqual(_overdue_button(start).text, "⏰ Просроченные")
+
+        overdue = self._toggle(start.qid)
+        self.assertEqual((overdue.scope, overdue.prev_scope), ("overdue", "today"))
+        self.assertEqual(_overdue_button(overdue).text, "📋 На сегодня")
+        self.assertIn("просроченные", overdue.text)
+
+        back = self._toggle(overdue.qid)
+        self.assertEqual((back.scope, back.prev_scope), ("today", ""))
+        self.assertEqual(_overdue_button(back).text, "⏰ Просроченные")
+        self.assertIn(">=DEADLINE", self.calls[-1]["params"]["filter"])
+        self.assertIn("на сегодня", back.text)
+
+    def test_direct_overdue_defaults_to_all(self) -> None:
+        overdue = self._run({"entity": "tasks", "scope": "overdue"})
+        self.assertEqual((overdue.scope, overdue.prev_scope), ("overdue", ""))
+        self.assertEqual(_overdue_button(overdue).text, "📋 Все задачи")
+
+        back = self._toggle(overdue.qid)
+        self.assertEqual((back.scope, back.prev_scope), ("all", ""))
+        self.assertEqual(_overdue_button(back).text, "⏰ Просроченные")
+
+    def test_refresh_preserves_prev_scope(self) -> None:
+        start = self._run({"entity": "tasks", "scope": "open"})
+        overdue = self._toggle(start.qid)
+        self.assertEqual((overdue.scope, overdue.prev_scope), ("overdue", "open"))
+
+        refreshed = self._refresh(overdue.qid)
+        self.assertEqual((refreshed.scope, refreshed.prev_scope), ("overdue", "open"))
+        self.assertEqual(_overdue_button(refreshed).text, "📋 Открытые")
+
+        back = self._toggle(refreshed.qid)
+        self.assertEqual((back.scope, back.prev_scope), ("open", ""))
+        self.assertEqual(_overdue_button(back).text, "⏰ Просроченные")
+
+    def test_overdue_button_labels_for_each_return_scope(self) -> None:
+        expected = {
+            "all": "📋 Все задачи",
+            "open": "📋 Открытые",
+            "today": "📋 На сегодня",
+            "this_week": "📋 На неделю",
+            "completed": "📋 Завершённые",
+            "mine": "📋 Мои задачи",
+        }
+        for prev_scope, label in expected.items():
+            result = queries.QueryResult(text="x", qid="q1", entity="tasks",
+                                         scope="overdue", prev_scope=prev_scope)
+            self.assertEqual(_overdue_button(result).text, label, prev_scope)
 
 
 # --------------------------------------------------------------- __init__ (Batch B)

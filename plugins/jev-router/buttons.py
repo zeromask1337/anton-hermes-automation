@@ -30,6 +30,15 @@ PREFIX = "jev:"
 SILENT = "\u200b"  # invisible-only text is skipped by TelegramAdapter.send()
 MAX_CALLBACK_BYTES = 64
 EDIT_PROMPT = "✏️ Отправьте новое значение сообщением в чат…"
+# On an overdue task list the toggle shows the list it will return to.
+OVERDUE_RETURN_LABELS = {
+    "all": "📋 Все задачи",
+    "open": "📋 Открытые",
+    "today": "📋 На сегодня",
+    "this_week": "📋 На неделю",
+    "completed": "📋 Завершённые",
+    "mine": "📋 Мои задачи",
+}
 
 _gateway: Any = None
 _adapter_ref: Any = None
@@ -287,12 +296,24 @@ def _paged_keyboard(result: Any) -> Any:
 
     qid = str(getattr(result, "qid", "") or "")
     rows: list[list[Any]] = []
-    first: list[Any] = []
+    nav: list[Any] = []
+    if getattr(result, "has_prev", False):
+        nav.append(InlineKeyboardButton("⬅️ Назад", callback_data=_cb("pg", qid, "prev")))
     if getattr(result, "has_more", False):
-        first.append(InlineKeyboardButton("➡️ Ещё", callback_data=_cb("pg", qid, "next")))
+        nav.append(InlineKeyboardButton("➡️ Ещё", callback_data=_cb("pg", qid, "next")))
+    overdue: Optional[Any] = None
     if str(getattr(result, "entity", "") or "") == "tasks":
-        first.append(InlineKeyboardButton("⏰ Просроченные", callback_data=_cb("pg", qid, "overdue")))
-    if first:
+        if str(getattr(result, "scope", "") or "") == "overdue":
+            prev = str(getattr(result, "prev_scope", "") or "") or "all"
+            label = OVERDUE_RETURN_LABELS.get(prev, OVERDUE_RETURN_LABELS["all"])
+        else:
+            label = "⏰ Просроченные"
+        overdue = InlineKeyboardButton(label, callback_data=_cb("pg", qid, "overdue"))
+    if nav and overdue is not None and len(nav) > 1:
+        rows.append(nav)
+        rows.append([overdue])
+    elif nav or overdue is not None:
+        first = nav + ([overdue] if overdue is not None else [])
         rows.append(first)
     second: list[Any] = []
     if getattr(result, "exportable", False):
@@ -629,7 +650,7 @@ async def _handle_undo(query: Any, undo_id: str) -> None:
 
 
 async def _handle_paged(query: Any, qid: str, action: str) -> None:
-    if not qid or action not in ("next", "overdue", "file", "refresh"):
+    if not qid or action not in ("next", "prev", "overdue", "file", "refresh"):
         return
     try:
         from . import queries
