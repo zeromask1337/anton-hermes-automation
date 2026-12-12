@@ -46,6 +46,10 @@ platforms:
     extra:
       rich_messages: true
       dm_topic_auto_transfer: true
+      # Dev-only open access (paired with GATEWAY_ALLOW_ALL_USERS=true in .env).
+      # Replace with dm_policy: allowlist + TELEGRAM_ALLOWED_USERS=<your id> before going live.
+      dm_policy: open
+      group_policy: open
       command_menu:
         max_commands: 12
         priority_mode: replace
