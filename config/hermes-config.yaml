@@ -24,6 +24,7 @@ mcp_servers:
       BX24_REFRESH_TOKEN: "${BX24_REFRESH_TOKEN}"
       BX24_ACCESS_TOKEN: "${BX24_ACCESS_TOKEN}"
       BX24_OAUTH_SERVER: "${BX24_OAUTH_SERVER}"
+      # Image default: /opt/data/bitrix24-token.json (persistent bind mount).
       BX24_TOKEN_FILE: "${BX24_TOKEN_FILE}"
       BX24_WEBHOOK_URL: "${BX24_WEBHOOK_URL}"
       BX24_CONFIRM_DESTRUCTIVE: "true"
@@ -46,10 +47,9 @@ platforms:
     extra:
       rich_messages: true
       dm_topic_auto_transfer: true
-      # Dev-only open access (paired with GATEWAY_ALLOW_ALL_USERS=true in .env).
-      # Replace with dm_policy: allowlist + TELEGRAM_ALLOWED_USERS=<your id> before going live.
-      dm_policy: open
-      group_policy: open
+      # Set TELEGRAM_ALLOWED_USERS in .env to grant access.
+      dm_policy: allowlist
+      group_policy: allowlist
       command_menu:
         max_commands: 12
         priority_mode: replace

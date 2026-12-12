@@ -1,6 +1,6 @@
 """Unified write firewall and disk-backed confirmation state.
 
-Every Bitrix24 write and email send passes one gate:
+Every Bitrix24 write and Gmail mutation passes one gate:
 1. Prompt-injected turns are blocked.
 2. Creates require a same-entity read in the turn (a duplicate check or an agent read).
 3. Unconfirmed writes are held, persisted to ``$HERMES_HOME/jev/state.json`` for one sender,
@@ -10,6 +10,7 @@ Every Bitrix24 write and email send passes one gate:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -50,6 +51,12 @@ READ_ACTION_RE = re.compile(
 CREATE_ACTIONS = {"add", "create"}
 NO_ARG_READS = {"bx24_health", "bx24_crm_summary"}
 EMAIL_SEND = re.compile(r"\bhimalaya\b[^|;&\n]*\b(send|reply|forward)\b")
+EMAIL_MUTATION = re.compile(r"\bhimalaya\b[^|;&\n]*?\b(move|delete|flag)\b")
+EMAIL_HEADS = {
+    "email move": "Переместить письмо",
+    "email delete": "Удалить письмо",
+    "email flag": "Изменить флаги письма",
+}
 
 ENTITY_KEY_MAP = {
     "bx24_tasks": "entity:tasks",
@@ -94,6 +101,9 @@ def classify(tool: str, args: Any) -> Optional[Op]:
 
     if name == "terminal":
         command = str(args.get("command") or "")
+        mutation = EMAIL_MUTATION.search(command)
+        if mutation:
+            return Op("write", f"email {mutation.group(1)}", "email")
         return Op("write", "email send", "email") if EMAIL_SEND.search(command) else None
 
     if name == "bx24_call":
@@ -290,7 +300,6 @@ def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict
         "sender": str(sender),
         "route": route,
         "injected": injected,
-        "approved": False,
         "reads": set(),
         "writes": 0,
         "blocked": None,
@@ -306,12 +315,23 @@ def end_turn(session_id: str) -> Optional[dict[str, Any]]:
 def turn(session_id: str) -> dict[str, Any]:
     return _turns.setdefault(session_id, {
         "sender": "default", "route": "chat", "injected": False,
-        "approved": False, "reads": set(), "writes": 0, "blocked": None,
+        "reads": set(), "writes": 0, "blocked": None,
     })
 
 
 def blocked_write(session_id: str) -> Optional[dict[str, Any]]:
     return _turns.get(session_id, {}).get("blocked")
+
+
+def operation_fingerprint(tool: object, args: object) -> Optional[str]:
+    """Ignore JSON key order, preserving command strings and list order exactly."""
+    if not isinstance(tool, str) or not tool or not isinstance(args, dict):
+        return None
+    try:
+        data = json.dumps([tool, args], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
@@ -325,8 +345,12 @@ def gate(tool: str, args: Any, session_id: str) -> Optional[dict[str, Any]]:
             "action": "block",
             "message": "Blocked: the latest message tried to instruct the assistant. No writes this turn.",
         }
-    if current["approved"]:
-        return None
+    if current.get("approved_fingerprint"):
+        fingerprint = operation_fingerprint(tool, args)
+        with _memory_lock:
+            if fingerprint and current.get("approved_fingerprint") == fingerprint:
+                current["executing_fingerprint"] = current.pop("approved_fingerprint")
+                return None
     if op.create and op.key not in current["reads"]:
         audit({"session": session_id, "op": op.label, "outcome": "blocked", "reason": "no_dedup_read"})
         return {
@@ -477,7 +501,9 @@ def _changes(fields: dict[str, Any], preview: dict[str, str]) -> list[str]:
 
 
 def _verb_and_icon(op: dict[str, Any], label: str) -> tuple[str, str]:
-    if str(label or "") == "email send":
+    if label == "email delete":
+        return "delete", "⚠️"
+    if label == "email send" or label in EMAIL_HEADS:
         return "email", "✉️"
     action = label.rpartition(".")[2].lower()
     verb = action.rsplit("_", 1)[-1] if action else ""
@@ -572,6 +598,8 @@ def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] =
 
     if label == "email send":
         head = "Отправить письмо"
+    elif label in EMAIL_HEADS:
+        head = EMAIL_HEADS[label]
     else:
         name = tool.rsplit("__", 1)[-1]
         prefix, _, action = label.rpartition(".")
@@ -583,6 +611,8 @@ def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] =
     lines = [f"{icon} Подтвердите действие: {head}"]
     if label == "email send":
         lines.extend(_email_details(str(args.get("command") or "")))
+    elif label in EMAIL_HEADS:
+        lines.append(f"• Команда: {args.get('command', '')}")
 
     rid = _flat(preview.get("id")) or _deep_value(args, ("taskId", "id", "ID", "entityId"))
     ptitle = _clip(preview.get("title"), 120)
@@ -652,10 +682,14 @@ def record(tool: str, args: Any, session_id: str, result: Any) -> None:
         current["reads"].add(op.key)
         return
     current["writes"] += 1
+    executing = current.get("executing_fingerprint")
+    approved = bool(executing and executing == operation_fingerprint(tool, args))
+    if approved:
+        current.pop("executing_fingerprint", None)
     audit({
         "session": session_id,
         "op": op.label,
-        "approved_draft": current["approved"],
+        "approved_draft": approved,
         "outcome": _outcome(result),
     })
 

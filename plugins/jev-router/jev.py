@@ -1,7 +1,7 @@
 """Jev (System One) triage: one POST to /v1/systemone answers every routing question at once.
 
 Fail-open by design: any API/key/transport error yields ``fast_read="none"`` and
-``domain="chat"`` so DeepSeek handles the turn and the write gate still applies.
+``domain="chat"`` so Claude via OpenCode Go handles the turn and the write gate still applies.
 """
 
 from __future__ import annotations
@@ -252,7 +252,7 @@ def _questions() -> dict[str, Any]:
         ),
         "domain": {
             "type": "choice",
-            "instructions": "Основная предметная область user_message для подсказки DeepSeek.",
+            "instructions": "Основная предметная область user_message для подсказки Claude.",
             "criteria": DOMAINS,
         },
         "include_tasks": noul(
@@ -447,7 +447,7 @@ def decide(
         response_json = _post(body, key)
         answers = response_json.get("answers") or {}
     except (TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
-        logger.warning("jev-router: systemOne failed, falling back to DeepSeek: %s", exc)
+        logger.warning("jev-router: systemOne failed, falling back to Claude via OpenCode Go: %s", exc)
         return Decision(error=str(exc))
     latency_ms = int((time.monotonic() - started) * 1000)
 
@@ -497,7 +497,7 @@ def decide(
     if is_write_p >= WRITE_CUTOFF:
         fast_read = "none"
         fast_read_p = 0.0
-    # Parameterized Bitrix queries need the real MCP schemas: always send them to DeepSeek.
+    # Parameterized Bitrix queries need the real MCP schemas: always send them to Claude.
     if fast_read.startswith("bitrix_") and has_qualifier_p >= 0.5:
         fast_read = "none"
         fast_read_p = 0.0

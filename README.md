@@ -6,6 +6,8 @@ Dockerized [Hermes Agent](https://github.com/NousResearch/hermes-agent) for the 
 
 ## Quick start
 
+Telegram DMs and groups require `TELEGRAM_ALLOWED_USERS` (comma-separated numeric user IDs). Existing installs: set both Telegram policies to `allowlist` in `data/hermes/config.yaml` and remove any `GATEWAY_ALLOW_ALL_USERS=true` override.
+
 ```sh
 ./scripts/init.sh                     # creates .env (uid/gid of you) and data/hermes/config.yaml
 $EDITOR .env                          # OPENCODE_GO_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, GMAIL_APP_PASSWORD
@@ -23,7 +25,7 @@ Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compo
 - OAuth app (used here): Developer resources → Other → Local application, full scopes, handler and install paths on any URL that returns 200. Open the app once from the portal, copy `AUTH_ID`/`REFRESH_ID` from the request into `BX24_ACCESS_TOKEN`/`BX24_REFRESH_TOKEN`, and set `BX24_CLIENT_ID`, `BX24_CLIENT_SECRET`, `BX24_DOMAIN`, `BX24_OAUTH_SERVER=https://<portal>`, `BX24_MODE=oauth`. `event.*` and `crm.automation.trigger.list` need this mode.
 - Webhook fallback: `BX24_MODE=webhook` plus `BX24_WEBHOOK_URL`.
 
-Rotated tokens are written to `data/hermes/bitrix24-token.json`, so a restart keeps working. `init.sh` seeds `data/hermes/config.yaml` only when it is missing, so copy `config/hermes-config.yaml` over it after changing the MCP env. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
+`BX24_TOKEN_FILE` defaults to `/opt/data/bitrix24-token.json` (`data/hermes/bitrix24-token.json` on the host). Remove any empty `BX24_TOKEN_FILE=` entry from an existing `.env` so rotated tokens persist across restarts. `init.sh` seeds `data/hermes/config.yaml` only when missing; merge template changes into existing configs before rebuilding. Check from the container: `docker compose exec gateway mcp-b24` (it waits on stdin; Ctrl-C to exit). From Telegram, ask the agent to run `bx24_health`.
 
 Webapp (browser workspace, loopback only on port 9120):
 
