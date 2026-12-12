@@ -693,10 +693,10 @@ def on_pre_llm_call(user_message: str = "", session_id: str = "", sender_id: str
             and decision.pending_action == "approve" and op and not buttons.supported(op)):
         buttons.cancel_timer(_card_id(pending))
         gate.clear_pending(sender, card_id=_card_id(pending))
-        current["approved"] = True
+        current["approved_fingerprint"] = gate.operation_fingerprint(op.get("tool"), op.get("args"))
         call = json.dumps({"tool": op.get("tool"), "args": op.get("args")}, ensure_ascii=False)
         return {"context": "Jev: the user confirmed this operation. Make exactly this tool call now, "
-                           "then report the result. Pass confirm:true on destructive Bitrix calls.\n"
+                           "then report the result. Do not change or add arguments.\n"
                            "<call>\n" + call + "\n</call>"}
 
     lines = _domain_lines(decision, user_message, current)
