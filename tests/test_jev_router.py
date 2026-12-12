@@ -68,7 +68,7 @@ def _teardown_home() -> None:
 
 class JevWriteCutoffTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.env = mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "test-key"})
+        self.env = mock.patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "test-key"})
         self.env.start()
 
     def tearDown(self) -> None:
@@ -127,11 +127,11 @@ class JevWriteCutoffTests(unittest.TestCase):
         self.assertEqual(decision.error, "")
 
     def test_fail_open_without_key(self) -> None:
-        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": ""}):
+        with mock.patch.dict(os.environ, {"OPENCODE_GO_API_KEY": ""}):
             decision = jev.decide("покажи задачи", None, [])
         self.assertEqual(decision.domain, "chat")
         self.assertEqual(decision.fast_read, "none")
-        self.assertIn("TYPESAFE_API_KEY", decision.error)
+        self.assertIn("OPENCODE_GO_API_KEY", decision.error)
 
     def test_fail_open_on_transport_error(self) -> None:
         with mock.patch.object(jev, "_post", side_effect=OSError("boom")):
@@ -537,7 +537,7 @@ _BATTERY = {
 
 class JevBatchBTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.env = mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "test-key"})
+        self.env = mock.patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "test-key"})
         self.env.start()
 
     def tearDown(self) -> None:
@@ -611,7 +611,7 @@ class JevBatchBTests(unittest.TestCase):
 
     def test_rank_mail_candidates_fail_open(self) -> None:
         candidates = [{"id": "1"}, {"id": "2"}]
-        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": ""}):
+        with mock.patch.dict(os.environ, {"OPENCODE_GO_API_KEY": ""}):
             ranked = jev.rank_mail_candidates("x", candidates)
         self.assertEqual([(item[0]["id"], item[1]) for item in ranked],
                          [("1", 0.5), ("2", 0.5)])

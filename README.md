@@ -14,9 +14,9 @@ docker compose up -d --build gateway  # Telegram gateway (long polling, no inbou
 docker compose logs -f gateway
 ```
 
-Model: `deepseek-v4.1-flash` via OpenCode Go, set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
+Model: `claude-haiku-5-5` via OpenCode Go (`agent.reasoning_overrides: "none"`), set in `config/hermes-config.yaml` (seeded to `data/hermes/config.yaml`). Change it with `docker compose exec gateway hermes model`.
 
-Jev routing (`plugins/jev-router`, needs `TYPESAFE_API_KEY`): Jev sees every message before the LLM and picks a route (Bitrix read, source search, task draft, digest, or plain chat). It also checks for prompt injection and handles draft approve/reject/edit by chat reply. Bitrix writes, deletes and `himalaya ... send` need approval: an approved draft runs without a second prompt, otherwise Hermes asks. Creates need a read of the same entity first. Audit log: `data/hermes/jev/audit.jsonl`. If Jev is down, the message runs as plain chat and writes still need approval.
+Jev routing (`plugins/jev-router`, uses `OPENCODE_GO_API_KEY` with `jev-1.14` on OpenCode Go): Jev sees every message before the LLM and picks a route (Bitrix read, source search, task draft, digest, or plain chat). It also checks for prompt injection and handles draft approve/reject/edit by chat reply. Bitrix writes, deletes and `himalaya ... send` need approval: an approved draft runs without a second prompt, otherwise Hermes asks. Creates need a read of the same entity first. Audit log: `data/hermes/jev/audit.jsonl`. If Jev is down, the message runs as plain chat and writes still need approval.
 
 Bitrix24 (mcp-b24 over stdio): two auth modes, set in `.env`, then `docker compose up -d --build gateway`.
 
