@@ -15,9 +15,10 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -26,8 +27,12 @@ logger = logging.getLogger(__name__)
 STATE_DIR = Path(os.environ.get("HERMES_HOME", "/opt/data")) / "jev"
 STATE_FILE = STATE_DIR / "state.json"
 AUDIT_FILE = STATE_DIR / "audit.jsonl"
-PENDING_TTL_SECS = 10
+PENDING_TTL_SECS = 300
 PENDING_TTL = PENDING_TTL_SECS  # legacy alias
+MAX_PENDING_PER_SENDER = 5
+EDIT_WAIT_TTL_SECS = 180
+UNDO_TTL_SECS = 300
+AMBIGUITY_TTL_SECS = 180
 
 READ_ACTIONS = {
     "list", "get", "fields", "search", "current", "summary", "count", "counters", "status", "info",
@@ -118,6 +123,8 @@ def _outcome(result: Any) -> str:
     text = str(result or "")
     if text.lower().startswith("blocked") or "BLOCKED" in text:
         return "blocked"
+    if "Not executed yet:" in text:
+        return "held"
     if '"error"' in text:
         return "error"
     return "ok"
@@ -155,81 +162,127 @@ def _expired(entry: dict[str, Any]) -> bool:
         return True
 
 
+def _cards(raw: Any) -> list[dict[str, Any]]:
+    """Normalize one sender's on-disk entry into a list of card dicts.
+
+    Older ``state.json`` files store a single dict per sender; newer ones store up to
+    ``MAX_PENDING_PER_SENDER`` cards, newest last.
+    """
+    if isinstance(raw, dict):
+        return [raw]
+    if isinstance(raw, list):
+        return [card for card in raw if isinstance(card, dict)]
+    return []
+
+
+def _live(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [card for card in cards if not _expired(card)]
+
+
+def _store(state: dict[str, Any], sender: str, cards: list[dict[str, Any]]) -> None:
+    cards = cards[-MAX_PENDING_PER_SENDER:]
+    if cards:
+        state[sender] = cards
+    else:
+        state.pop(sender, None)
+
+
+def _save_quiet(state: dict[str, Any]) -> bool:
+    try:
+        _save_state(state)
+        return True
+    except OSError:
+        logger.warning("jev-router: pending state write failed", exc_info=True)
+        return False
+
+
 def save_pending(sender: str, card_id: str, text: str, op: dict[str, Any], session_key: str) -> None:
+    """Append a card for ``sender`` (replacing the same ``card_id``), keeping the 5 newest."""
     state = _load_state()
-    state[str(sender)] = {
+    key = str(sender)
+    cards = [card for card in _live(_cards(state.get(key)))
+             if str(card.get("card_id")) != str(card_id)]
+    cards.append({
         "card_id": str(card_id),
         "text": str(text)[:6000],
         "op": op if isinstance(op, dict) else {},
         "session_key": str(session_key or ""),
         "ts": time.time(),
-    }
-    try:
-        _save_state(state)
-    except OSError:
-        logger.warning("jev-router: pending state write failed", exc_info=True)
+    })
+    _store(state, key, cards)
+    _save_quiet(state)
 
 
 def get_pending(sender: str) -> Optional[dict[str, Any]]:
-    """The sender's single pending confirmation, or ``None`` when absent or expired."""
-    entry = _load_state().get(str(sender))
-    if not isinstance(entry, dict):
+    """The sender's most recent unexpired confirmation, or ``None``.
+
+    Expired cards are pruned from the on-disk entry as a side effect.
+    """
+    state = _load_state()
+    key = str(sender)
+    if key not in state:
         return None
-    if _expired(entry):
-        clear_pending(sender)
-        return None
-    return entry
+    cards = _cards(state.get(key))
+    live = _live(cards)
+    if len(live) != len(cards):
+        _store(state, key, live)
+        _save_quiet(state)
+    return live[-1] if live else None
 
 
 def claim_by_card(card_id: str, sender: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    """Atomically claim a card from disk. Returns ``(card, None)`` or ``(None, reason)``."""
+    """Atomically claim one card. Returns ``(card, None)`` or ``(None, reason)``."""
     state = _load_state()
-    for key, entry in list(state.items()):
-        if not isinstance(entry, dict) or str(entry.get("card_id")) != str(card_id):
-            continue
-        if _expired(entry):
-            state.pop(key, None)
-            try:
-                _save_state(state)
-            except OSError:
-                logger.warning("jev-router: pending state write failed", exc_info=True)
-            return None, "missing"
-        if str(key) != str(sender):
-            return None, "wrong_user"
-        state.pop(key, None)
-        try:
-            _save_state(state)
-        except OSError:
-            logger.warning("jev-router: pending state write failed", exc_info=True)
-        return {**entry, "sender": str(key)}, None
+    target = str(card_id)
+    for key, raw in list(state.items()):
+        cards = _cards(raw)
+        for index, entry in enumerate(cards):
+            if str(entry.get("card_id")) != target:
+                continue
+            if _expired(entry):
+                cards.pop(index)
+                _store(state, key, _live(cards))
+                _save_quiet(state)
+                return None, "missing"
+            if str(key) != str(sender):
+                return None, "wrong_user"
+            cards.pop(index)
+            _store(state, key, _live(cards))
+            _save_quiet(state)
+            return {**entry, "sender": str(key)}, None
     return None, "missing"
 
 
 def expire_card(card_id: str) -> Optional[dict[str, Any]]:
-    """Atomically drop a still-pending card and return its entry, or ``None`` when resolved."""
+    """Atomically drop one still-pending card and return its entry, or ``None`` when resolved."""
     state = _load_state()
-    for key, entry in list(state.items()):
-        if not isinstance(entry, dict) or str(entry.get("card_id")) != str(card_id):
-            continue
-        state.pop(key, None)
-        try:
-            _save_state(state)
-        except OSError:
-            logger.warning("jev-router: pending state write failed", exc_info=True)
-            return None
-        return {**entry, "sender": str(key)}
+    target = str(card_id)
+    for key, raw in list(state.items()):
+        cards = _cards(raw)
+        for index, entry in enumerate(cards):
+            if str(entry.get("card_id")) != target:
+                continue
+            cards.pop(index)
+            _store(state, key, _live(cards))
+            if not _save_quiet(state):
+                return None
+            return {**entry, "sender": str(key)}
     return None
 
 
-def clear_pending(sender: str) -> None:
+def clear_pending(sender: str, card_id: Optional[str] = None) -> None:
+    """Drop one card (``card_id`` given) or every pending card for ``sender``."""
     state = _load_state()
-    if str(sender) not in state:
+    key = str(sender)
+    if key not in state:
         return
-    state.pop(str(sender), None)
-    try:
-        _save_state(state)
-    except OSError:
-        logger.warning("jev-router: pending state write failed", exc_info=True)
+    if card_id is None:
+        state.pop(key, None)
+    else:
+        cards = [card for card in _cards(state.get(key))
+                 if str(card.get("card_id")) != str(card_id)]
+        _store(state, key, cards)
+    _save_quiet(state)
 
 
 def start_turn(session_id: str, sender: str, route: str, injected: bool) -> dict[str, Any]:
@@ -424,6 +477,8 @@ def _changes(fields: dict[str, Any], preview: dict[str, str]) -> list[str]:
 
 
 def _verb_and_icon(op: dict[str, Any], label: str) -> tuple[str, str]:
+    if str(label or "") == "email send":
+        return "email", "✉️"
     action = label.rpartition(".")[2].lower()
     verb = action.rsplit("_", 1)[-1] if action else ""
     if op.get("create") or verb in ("add", "create"):
@@ -441,11 +496,69 @@ def _verb_and_icon(op: dict[str, Any], label: str) -> tuple[str, str]:
 def ttl_hint() -> str:
     """Short footer that tells the user the card is time-limited."""
     try:
-        secs = float(PENDING_TTL_SECS)
+        secs = int(round(float(PENDING_TTL_SECS)))
     except (TypeError, ValueError):
         return ""
-    human = str(int(secs)) if secs.is_integer() else f"{secs:g}"
-    return f"⏱ {human} сек. на подтверждение"
+    if secs >= 60:
+        minutes, remainder = divmod(secs, 60)
+        if remainder == 0:
+            return f"⏱ {minutes} мин. на подтверждение"
+        return f"⏱ {minutes} мин. {remainder} сек. на подтверждение"
+    return f"⏱ {secs} сек. на подтверждение"
+
+
+_EMAIL_ADDR = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+
+
+def _flag_value(command: str, names: tuple[str, ...]) -> str:
+    """Read ``--flag value`` / ``--flag=value`` / ``-f value`` from a shell command."""
+    for name in names:
+        match = re.search(
+            rf"(?:^|\s){re.escape(name)}(?:=|\s+)(?:\"([^\"]*)\"|'([^']*)'|(\S+))",
+            command,
+        )
+        if match:
+            return next((group for group in match.groups() if group), "")
+    return ""
+
+
+def _header_value(command: str, name: str) -> str:
+    """Read an MML/rfc822 ``Name: value`` header line, e.g. inside a heredoc."""
+    match = re.search(rf"(?im)^\s*{re.escape(name)}\s*:\s*(.+?)\s*$", command)
+    return match.group(1).strip() if match else ""
+
+
+def _email_details(command: str) -> list[str]:
+    """Recipient/subject/type bullets for a himalaya send, or a clipped command fallback."""
+    details: list[str] = []
+    if not command.strip():
+        return details
+    found = EMAIL_SEND.search(command)
+    verb = found.group(1).lower() if found else ""
+    to = (_flag_value(command, ("--to", "-t"))
+          or _header_value(command, "To")
+          or _header_value(command, "Bcc"))
+    cc = _flag_value(command, ("--cc",)) or _header_value(command, "Cc")
+    subject = (_flag_value(command, ("--subject", "-s"))
+               or _header_value(command, "Subject"))
+    if not to:
+        address = re.search(_EMAIL_ADDR, command)
+        if address:
+            to = address.group(0)
+    if to:
+        details.append(f"• Кому: {_clip(to, 120)}")
+    if cc:
+        details.append(f"• Копия: {_clip(cc, 120)}")
+    if subject:
+        details.append(f"• Тема: {_clip(subject, 160)}")
+    action = {"reply": "Ответ на письмо", "forward": "Пересылка письма"}.get(verb)
+    if action:
+        details.append(f"• Тип: {action}")
+    if not details or not (to and subject):
+        snippet = _clip(command, 180)
+        if snippet:
+            details.append(f"• Команда: {snippet}")
+    return details
 
 
 def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] = None,
@@ -468,6 +581,8 @@ def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] =
 
     kind, icon = _verb_and_icon(op, label)
     lines = [f"{icon} Подтвердите действие: {head}"]
+    if label == "email send":
+        lines.extend(_email_details(str(args.get("command") or "")))
 
     rid = _flat(preview.get("id")) or _deep_value(args, ("taskId", "id", "ID", "entityId"))
     ptitle = _clip(preview.get("title"), 120)
@@ -543,3 +658,286 @@ def record(tool: str, args: Any, session_id: str, result: Any) -> None:
         "approved_draft": current["approved"],
         "outcome": _outcome(result),
     })
+
+
+# --- Card lifecycle helpers for button flows -------------------------------------------
+
+def restore_pending(sender: str, card: dict[str, Any]) -> None:
+    """Put a previously claimed card back on disk with a fresh timestamp.
+
+    Used after a failed execution so the user can tap ``[🔁 Повторить]`` without retyping.
+    """
+    if not isinstance(card, dict):
+        return
+    card_id = str(card.get("card_id") or "")
+    if not card_id:
+        return
+    state = _load_state()
+    key = str(sender)
+    cards = [entry for entry in _live(_cards(state.get(key)))
+             if str(entry.get("card_id")) != card_id]
+    restored = {k: v for k, v in card.items() if k != "sender"}
+    restored["ts"] = time.time()
+    cards.append(restored)
+    _store(state, key, cards)
+    _save_quiet(state)
+
+
+def get_card(sender: str, card_id: str) -> Optional[dict[str, Any]]:
+    """Read (without claiming) one live card owned by ``sender``."""
+    state = _load_state()
+    key = str(sender)
+    for card in _cards(state.get(key)):
+        if str(card.get("card_id")) != str(card_id):
+            continue
+        if _expired(card):
+            return None
+        return {**card, "sender": key}
+    return None
+
+
+def _field_maps(op: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every dict that currently holds fields for this op: ``args.fields``,
+    ``args.params.fields``, or the flat argument dict as a fallback."""
+    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    params = args.get("params") if isinstance(args.get("params"), dict) else None
+    found: list[dict[str, Any]] = []
+    for container in (args, params):
+        if isinstance(container, dict) and isinstance(container.get("fields"), dict):
+            found.append(container["fields"])
+    if not found:
+        found.append(params if params is not None else args)
+    return found
+
+
+def _apply_field_updates(op: dict[str, Any], updates: dict[str, Any]) -> None:
+    args = op.get("args")
+    if not isinstance(args, dict):
+        args = {}
+        op["args"] = args
+    params = args.get("params") if isinstance(args.get("params"), dict) else None
+    targets: list[dict[str, Any]] = []
+    for container in (args, params):
+        if isinstance(container, dict) and isinstance(container.get("fields"), dict):
+            targets.append(container["fields"])
+    if not targets:
+        targets.append(params if params is not None else args)
+    for target in targets:
+        target.update(updates)
+
+
+def _deadline_iso(value: str) -> str:
+    """Resolve quick deadline words to an ISO timestamp, or pass a raw date through."""
+    text = str(value or "").strip()
+    low = text.lower()
+    now = datetime.now()
+    if low in ("none", "нет", "без срока", "-"):
+        return ""
+    if low in ("today", "сегодня"):
+        target = now
+    elif low in ("tomorrow", "завтра"):
+        target = now + timedelta(days=1)
+    elif low in ("friday", "пятница"):
+        target = now + timedelta(days=(4 - now.weekday()) % 7 or 7)
+    else:
+        return text
+    return target.replace(hour=23, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
+
+
+def _responsible_updates(op: dict[str, Any], value: str) -> dict[str, str]:
+    """Update whichever assignee key the payload already uses, else pick by entity."""
+    present = {
+        key
+        for fields in _field_maps(op)
+        for key in ("RESPONSIBLE_ID", "ASSIGNED_BY_ID")
+        if key in fields
+    }
+    if not present:
+        args = op.get("args") if isinstance(op.get("args"), dict) else {}
+        raw = f"{op.get('tool') or ''} {args.get('method') or ''}".lower()
+        present = {"ASSIGNED_BY_ID"} if "crm" in raw else {"RESPONSIBLE_ID"}
+    return {key: value for key in present}
+
+
+def update_pending_field(sender: str, card_id: str, field: str,
+                         value: str) -> Optional[dict[str, Any]]:
+    """Edit one field of a pending op, re-render the card, and persist it."""
+    state = _load_state()
+    key = str(sender)
+    cards = _cards(state.get(key))
+    for card in cards:
+        if str(card.get("card_id")) != str(card_id):
+            continue
+        op = card.get("op") if isinstance(card.get("op"), dict) else {}
+        name = str(field or "").strip().lower()
+        text = str(value or "").strip()
+        if name == "title":
+            _apply_field_updates(op, {"TITLE": text})
+        elif name == "deadline":
+            _apply_field_updates(op, {"DEADLINE": _deadline_iso(text)})
+        elif name == "responsible":
+            _apply_field_updates(op, _responsible_updates(op, text))
+        else:
+            return None
+        card["op"] = op
+        card["text"] = confirmation_text(op, with_buttons=True)
+        card["ts"] = time.time()
+        _store(state, key, _live(cards))
+        if not _save_quiet(state):
+            return None
+        return {**card, "sender": key}
+    return None
+
+
+# --- Lightweight in-memory state (edit wait, undo, ambiguity) ---------------------------
+
+_edit_waits: dict[str, dict[str, Any]] = {}
+_undos: dict[str, dict[str, Any]] = {}
+_ambiguities: dict[str, dict[str, Any]] = {}
+_memory_lock = threading.Lock()
+
+
+def _prune(store: dict[str, dict[str, Any]], ttl: float) -> None:
+    now = time.time()
+    for key in [k for k, entry in store.items()
+                if now - float(entry.get("ts", 0)) > ttl]:
+        store.pop(key, None)
+
+
+def set_edit_wait(sender: str, card_id: str, field: str,
+                  message_id: Optional[int] = None,
+                  chat_id: Optional[str] = None) -> None:
+    """Remember that the next message from ``sender`` is a new value for ``field``."""
+    with _memory_lock:
+        _edit_waits[str(sender)] = {
+            "card_id": str(card_id),
+            "field": str(field),
+            "message_id": message_id,
+            "chat_id": str(chat_id) if chat_id is not None else None,
+            "ts": time.time(),
+        }
+
+
+def get_edit_wait(sender: str) -> Optional[dict[str, Any]]:
+    with _memory_lock:
+        _prune(_edit_waits, EDIT_WAIT_TTL_SECS)
+        entry = _edit_waits.get(str(sender))
+        return dict(entry) if entry is not None else None
+
+
+def pop_edit_wait(sender: str) -> Optional[dict[str, Any]]:
+    with _memory_lock:
+        _prune(_edit_waits, EDIT_WAIT_TTL_SECS)
+        entry = _edit_waits.pop(str(sender), None)
+        return dict(entry) if entry is not None else None
+
+
+def build_undo_op(op: dict[str, Any], payload: dict[str, Any]) -> Optional[tuple[dict[str, Any], str]]:
+    """Inverse op + Russian summary for a successful create/complete, or ``None``."""
+    if not isinstance(op, dict):
+        return None
+    tool = str(op.get("tool") or "")
+    short = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
+    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    method = str(args.get("method") or "").strip().lower()
+    action = str(args.get("action") or "").strip().lower()
+    verb = method.rpartition(".")[2] or action
+    task_tool = short == "bx24_tasks" or method.startswith("tasks.task")
+
+    if op.get("create") and task_tool:
+        created = _deep_value(payload, ("id", "ID", "taskId"))
+        if created:
+            return (
+                {
+                    "tool": "mcp__bitrix24__bx24_tasks",
+                    "args": {"action": "delete", "taskId": str(created)},
+                    "label": "tasks.delete",
+                },
+                f"Удалить созданную задачу #{created}",
+            )
+        return None
+
+    crm_short = ""
+    if short in ("bx24_crm_deals", "bx24_crm_leads"):
+        crm_short = short
+    elif method.startswith("crm.deal"):
+        crm_short = "bx24_crm_deals"
+    elif method.startswith("crm.lead"):
+        crm_short = "bx24_crm_leads"
+
+    if op.get("create") and crm_short:
+        created = _deep_value(payload, ("id", "ID", "dealId", "leadId"))
+        if created:
+            noun = "созданную сделку" if crm_short.endswith("deals") else "созданный лид"
+            label = "deals.delete" if crm_short.endswith("deals") else "leads.delete"
+            return (
+                {
+                    "tool": f"mcp__bitrix24__{crm_short}",
+                    "args": {"action": "delete", "id": str(created)},
+                    "label": label,
+                },
+                f"Удалить {noun} #{created}",
+            )
+        return None
+
+    if task_tool and verb == "complete":
+        task_id = _deep_value(args, ("taskId", "id", "ID"))
+        if task_id:
+            return (
+                {
+                    "tool": "mcp__bitrix24__bx24_tasks",
+                    "args": {"action": "renew", "taskId": str(task_id)},
+                    "label": "tasks.renew",
+                },
+                f"Вернуть задачу #{task_id} в работу",
+            )
+    return None
+
+
+def save_undo(sender: str, undo_id: str, undo_op: dict[str, Any], summary: str,
+              session_key: str) -> None:
+    with _memory_lock:
+        _undos[str(undo_id)] = {
+            "sender": str(sender),
+            "op": undo_op if isinstance(undo_op, dict) else {},
+            "summary": str(summary or ""),
+            "session_key": str(session_key or ""),
+            "ts": time.time(),
+        }
+
+
+def claim_undo(undo_id: str, sender: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Atomically claim an undo entry. Returns ``(entry, None)`` or ``(None, reason)``."""
+    with _memory_lock:
+        _prune(_undos, UNDO_TTL_SECS)
+        entry = _undos.get(str(undo_id))
+        if entry is None:
+            return None, "missing"
+        if str(entry.get("sender")) != str(sender):
+            return None, "wrong_user"
+        _undos.pop(str(undo_id), None)
+        return dict(entry), None
+
+
+def save_ambiguity(sender: str, aid: str, options: list[dict[str, Any]],
+                   raw_text: str, session_key: str) -> None:
+    with _memory_lock:
+        _ambiguities[str(aid)] = {
+            "sender": str(sender),
+            "options": options if isinstance(options, list) else [],
+            "raw_text": str(raw_text or ""),
+            "session_key": str(session_key or ""),
+            "ts": time.time(),
+        }
+
+
+def claim_ambiguity(aid: str, sender: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    with _memory_lock:
+        _prune(_ambiguities, AMBIGUITY_TTL_SECS)
+        entry = _ambiguities.get(str(aid))
+        if entry is None:
+            return None, "missing"
+        if str(entry.get("sender")) != str(sender):
+            return None, "wrong_user"
+        _ambiguities.pop(str(aid), None)
+        return dict(entry), None

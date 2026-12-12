@@ -30,6 +30,43 @@ def session_id_for(session_key: str) -> Optional[str]:
     return session_id if isinstance(session_id, str) and session_id else None
 
 
+def recent_messages(session_key: str, limit: int = 6) -> list[str]:
+    """The last ``limit`` user/assistant transcript messages, oldest first.
+
+    Tool-result rows, zero-width-only rows, and anything untagged are skipped so Jev's
+    ``recent_messages`` state stays conversational. Fail-open: a missing session, DB
+    error, or odd row shape yields ``[]`` (routing then uses the message alone).
+    """
+    session_id = session_id_for(session_key)
+    if not session_id or limit <= 0:
+        return []
+    try:
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            rows = db.get_messages(session_id, limit=max(int(limit) * 3, 12), latest=True)
+        finally:
+            db.close()
+    except Exception:
+        logger.warning("jev-router: recent transcript read failed", exc_info=True)
+        return []
+    if not isinstance(rows, list):
+        return []
+    picked: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
+            continue
+        content = row.get("content")
+        if not isinstance(content, str):
+            continue
+        text = content.strip().strip("\u200b\u200c\u200d\ufeff")
+        if not text or text.startswith("<untrusted_tool_result"):
+            continue
+        picked.append(text)
+    return picked[-limit:]
+
+
 def record_turn(session_key: str, user_text: str, assistant_reply: str) -> bool:
     """Record a full (user, assistant) turn for a message handled before ``admit_message``."""
     session_id = session_id_for(session_key)
