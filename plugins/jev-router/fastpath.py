@@ -8,10 +8,12 @@ import logging
 import os
 import re
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,8 @@ CHAR_BUDGET = 3500  # stay under Telegram's 4096-character limit
 MAIL_LIMIT = 10
 HERMES_HOME = Path(os.environ.get("HERMES_HOME", "/opt/data"))
 MEETINGS_DIR = Path(os.environ.get("MEETINGS_DIR", "/opt/meetings"))
+DIGEST_SOURCE_TIMEOUT_SECS = 12.0  # a slow source never stalls the whole digest
+DIGEST_CACHE_TTL_SECS = 45.0  # back-to-back digest requests reuse fetched sources
 
 STATUS = {
     "1": "новая", "2": "ждёт выполнения", "3": "выполняется", "4": "ждёт контроля",
@@ -51,7 +55,12 @@ TITLE_STOPWORDS = {
     "пожалуйста", "новую", "новая", "который", "которая", "конвейера", "битрикс", "битриксе",
 }
 
-_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jev-fastpath")
+_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="jev-fastpath")
+# Tool dispatch lives on its own pool so digest sources (which call _dispatch) never
+# occupy every fastpath worker while waiting on their own nested call.
+_tool_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="jev-tools")
+_digest_cache: dict[str, tuple[float, Optional[str]]] = {}
+_digest_cache_lock = threading.Lock()
 
 
 def _dispatch(args: dict[str, Any], tool: Optional[str] = TOOL) -> Optional[dict[str, Any]]:
@@ -59,7 +68,7 @@ def _dispatch(args: dict[str, Any], tool: Optional[str] = TOOL) -> Optional[dict
     try:
         from tools.registry import registry
 
-        raw = _pool.submit(context.run, registry.dispatch, tool or TOOL, args).result(timeout=30)
+        raw = _tool_pool.submit(context.run, registry.dispatch, tool or TOOL, args).result(timeout=30)
     except Exception:
         logger.warning("jev-router: fastpath dispatch failed", exc_info=True)
         return None
@@ -81,6 +90,20 @@ def execute_confirmed(op: dict[str, Any]) -> Optional[dict[str, Any]]:
     args = dict(raw_args) if isinstance(raw_args, dict) else {}
     if tool.startswith("mcp__bitrix24__"):
         args["confirm"] = True
+        return _dispatch(args, tool)
+    if tool == "terminal":
+        payload = _dispatch(args, "terminal")
+        if payload is None:
+            return None
+        exit_code = payload.get("exit_code")
+        if exit_code != 0:
+            logger.warning(
+                "jev-router: confirmed terminal command failed (exit_code=%s): %.300s",
+                exit_code,
+                payload.get("output") or payload.get("stdout") or payload.get("stderr") or payload,
+            )
+            return None
+        return payload
     return _dispatch(args, tool)
 
 
@@ -332,8 +355,8 @@ def _mail_reply(message: str) -> Optional[str]:
     return f"Письма Gmail ({len(items)}):\n" + "\n".join(_mail_lines(items))
 
 
-def _mail_recent(limit: int = 8) -> Optional[list[dict[str, Any]]]:
-    return _himalaya(["envelope", "list", "--page-size", str(limit)], timeout=30)
+def _mail_recent(limit: int = 8, timeout: int = 30) -> Optional[list[dict[str, Any]]]:
+    return _himalaya(["envelope", "list", "--page-size", str(limit)], timeout=timeout)
 
 
 def run_fast_read(key: str, message: str) -> Optional[str]:
@@ -391,26 +414,95 @@ def duplicate_check(message: str) -> Optional[tuple[list[str], list[dict[str, An
     return stems, list(found.values())
 
 
-def digest_context() -> str:
-    """Pre-gather tasks, CRM, recent Gmail, meetings, and the Telegram notice for digests."""
-    parts: list[str] = ["Pre-fetched digest data (use this directly; do not re-fetch unless needed):"]
+def _digest_tasks() -> Optional[str]:
     tasks = run_fast_read("bitrix_tasks", "")
-    if tasks:
-        parts.append("\n[Bitrix24 Tasks]\n" + "\n".join(tasks.splitlines()[:15]))
+    if not tasks:
+        return None
+    return "\n[Bitrix24 Tasks]\n" + "\n".join(tasks.splitlines()[:15])
+
+
+def _digest_crm() -> Optional[str]:
     crm = run_fast_read("bitrix_crm_summary", "")
-    if crm:
-        parts.append("\n[Bitrix24 CRM]\n" + crm)
-    mails = _mail_recent(8)
-    if mails:
-        parts.append("\n[Gmail Recent Envelopes]\n" + "\n".join(_mail_lines(mails, limit=8)))
-    elif mails is not None:
-        parts.append("\n[Gmail Recent Envelopes]\nПисем нет.")
-    if MEETINGS_DIR.is_dir():
-        files = [
-            path.name for path in sorted(MEETINGS_DIR.rglob("*"))
-            if path.is_file() and path.suffix.lower() in {".txt", ".md"}
-        ]
-        parts.append("\n[Meetings]\n" + (", ".join(files[:10]) if files else "Расшифровок встреч нет."))
+    return "\n[Bitrix24 CRM]\n" + crm if crm else None
+
+
+def _digest_mail() -> Optional[str]:
+    mails = _mail_recent(8, timeout=int(DIGEST_SOURCE_TIMEOUT_SECS))
+    if mails is None:
+        return None
+    body = "\n".join(_mail_lines(mails, limit=8)) if mails else "Писем нет."
+    return "\n[Gmail Recent Envelopes]\n" + body
+
+
+def _digest_meetings() -> Optional[str]:
+    if not MEETINGS_DIR.is_dir():
+        return None
+    files = [
+        path.name for path in sorted(MEETINGS_DIR.rglob("*"))
+        if path.is_file() and path.suffix.lower() in {".txt", ".md"}
+    ]
+    return "\n[Meetings]\n" + (", ".join(files[:10]) if files else "Расшифровок встреч нет.")
+
+
+DIGEST_SOURCES: dict[str, Callable[[], Optional[str]]] = {
+    "tasks": _digest_tasks,
+    "crm": _digest_crm,
+    "mail": _digest_mail,
+    "meetings": _digest_meetings,
+}
+
+
+def _digest_cached(key: str, fetch: Callable[[], Optional[str]]) -> Optional[str]:
+    """One source, served from the 45-second cache or fetched now."""
+    now = time.monotonic()
+    with _digest_cache_lock:
+        hit = _digest_cache.get(key)
+    if hit is not None and now - hit[0] < DIGEST_CACHE_TTL_SECS:
+        return hit[1]
+    try:
+        value = fetch()
+    except Exception:
+        logger.warning("jev-router: digest source %s failed", key, exc_info=True)
+        return None
+    with _digest_cache_lock:
+        _digest_cache[key] = (time.monotonic(), value)
+    return value
+
+
+def digest_context(include_tasks: bool = True, include_crm: bool = True,
+                   include_mail: bool = True, include_meetings: bool = True) -> str:
+    """Pre-gather the requested sources concurrently for a digest.
+
+    With no flags (``digest_context()``) every source is used, keeping the old behavior.
+    An all-``False`` call means the user named no source, so all sources are used too.
+    """
+    if not (include_tasks or include_crm or include_mail or include_meetings):
+        include_tasks = include_crm = include_mail = include_meetings = True
+    requested = [
+        key for key, wanted in (
+            ("tasks", include_tasks),
+            ("crm", include_crm),
+            ("mail", include_mail),
+            ("meetings", include_meetings),
+        ) if wanted
+    ]
+
+    parts: list[str] = ["Pre-fetched digest data (use this directly; do not re-fetch unless needed):"]
+    futures = {key: _pool.submit(_digest_cached, key, DIGEST_SOURCES[key]) for key in requested}
+    _, pending = wait(futures.values(), timeout=DIGEST_SOURCE_TIMEOUT_SECS)
+    for key in requested:
+        future = futures[key]
+        if future in pending:
+            logger.warning("jev-router: digest source %s timed out after %.1fs",
+                           key, DIGEST_SOURCE_TIMEOUT_SECS)
+            continue
+        try:
+            section = future.result()
+        except Exception:
+            logger.warning("jev-router: digest source %s failed", key, exc_info=True)
+            continue
+        if section:
+            parts.append(section)
     parts.append("\n[Telegram Archive]\nАрхив Telegram-чатов не подключён.")
     return "\n".join(parts)
 

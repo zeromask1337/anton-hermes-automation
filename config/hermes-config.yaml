@@ -1,8 +1,14 @@
 # Seed for ./data/hermes/config.yaml (copied by scripts/init.sh only if missing).
 # Switch model without editing: docker compose exec gateway hermes model
 model:
-  default: "deepseek-v4.1-flash"
+  default: "claude-haiku-5-5"
   provider: "opencode-go"
+
+# Reasoning effort per model ("none" disables extended thinking for speed; "low" is the
+# next step up if Haiku needs more deliberation).
+agent:
+  reasoning_overrides:
+    "claude-haiku-5-5": "none"
 
 # Bitrix24 via mcp-b24 (stdio, installed in the image). OAuth app credentials come from .env.
 # BX24_WEBHOOK_URL is the webhook fallback; BX24_MODE=oauth selects the app credentials.
@@ -27,6 +33,31 @@ mcp_servers:
 plugins:
   enabled:
     - jev-router
+  stream_reasoning_deltas: true
+
+# Streaming is disabled: a dynamic single-line thinking status replaces token streaming.
+streaming:
+  enabled: false
+
+# Telegram built-ins: reactions, rich messages, DM topic transfer, and a stable command menu.
+platforms:
+  telegram:
+    reactions: true
+    extra:
+      rich_messages: true
+      dm_topic_auto_transfer: true
+      command_menu:
+        max_commands: 12
+        priority_mode: replace
+        priority:
+          - new
+          - topic
+          - stop
+          - retry
+          - compress
+          - status
+          - model
+          - help
 
 # Browser workspace served by the gateway.
 webapp:
