@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, Optional
@@ -69,7 +70,13 @@ DOMAIN_HINTS = {
     "crm": "Jev routing: Bitrix24 CRM domain. Reads: bx24_crm_deals, bx24_crm_leads, bx24_crm_summary.",
     "calendar": "Jev routing: Bitrix24 calendar domain. Read with bx24_calendar.",
     "org": "Jev routing: Bitrix24 org domain. Reads: bx24_hr, bx24_departments.",
-    "mail": "Jev routing: Gmail domain. Use the himalaya-gmail skill for reads.",
+    "mail": "Jev routing: Gmail domain. Use the himalaya-gmail skill for reads. For analysis, "
+            "search by relevant terms, page through the requested scope, verify message contents "
+            "and report actual results and coverage limits. After access is restored, resume the "
+            "original task in this turn. Use tools now; do not end on a promise of future work. "
+            "If blocked, give partial results and the specific blocker. For receipts, search for чек, ОФД, "
+            "receipt and payment confirmations; verify purchase and amount, exclude promotions, "
+            "deduplicate purchases and count by merchant unless another grouping is requested.",
     "digest": "Jev routing: digest. Build a concise Markdown digest from the pre-fetched data below. "
               "Do not re-fetch sources that are already provided.",
 }
@@ -608,9 +615,21 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
         history.record_turn(session_key, text, reply)
         return {"action": "handled", "reply": reply}
 
+    follow_up = decision.relation in ("refinement", "correction") and decision.relation_p >= 0.70
+    # Mail headers cannot answer analysis requests, even on a cached or refined read.
+    if decision.is_write_p < jev.WRITE_CUTOFF and (
+        decision.domain == "mail" or decision.fast_read == "mail_search"
+        or (decision.entity == "mail" and decision.has_entity_p >= 0.45)
+        or (follow_up and (prefs.get_query(sender) or {}).get("entity") == "mail")
+    ):
+        if decision.mail_list_only_p < jev.ROUTE_THRESHOLD or re.search(
+            r"\b(?:(?:про)?анализир\w*|подсчитай|посчитай|чаще всего|самые частые|"
+            r"analy[sz]e|most frequent|most common)\b", text, re.I
+        ):
+            return None
+
     # 5. A follow-up on the remembered query: merge the new slots and re-run it.
-    if (decision.relation in ("refinement", "correction") and decision.relation_p >= 0.70
-            and decision.is_write_p < jev.WRITE_CUTOFF):
+    if follow_up and decision.is_write_p < jev.WRITE_CUTOFF:
         refined = _refinement(sender, text, session_key, decision)
         if refined is not None:
             return refined

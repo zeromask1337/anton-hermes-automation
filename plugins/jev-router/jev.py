@@ -156,6 +156,7 @@ class Decision:
     include_tasks_p: float = 0.0
     include_crm_p: float = 0.0
     include_mail_p: float = 0.0
+    mail_list_only_p: float = 0.0
     include_meetings_p: float = 0.0
     entity: str = ""
     entity_p: float = 0.0
@@ -278,6 +279,13 @@ def _questions() -> dict[str, Any]:
             "Если сводка про другой источник или это не дайджест — false.",
             "Пользователь хочет видеть встречи и их расшифровки в дайджесте.",
             "Встречи в сводку не нужны.",
+        ),
+        "mail_list_only": noul(
+            "Достаточно ли для полного ответа показать список писем (дата, отправитель, тема)?",
+            "Нужен только список последних писем или простой поиск писем по ключевым словам.",
+            "Нужно прочитать, проверить, проанализировать, посчитать, сравнить, найти самые "
+            "частые покупки по чекам, обработать все письма или исправить ошибку. "
+            "Если это не запрос списка писем — false.",
         ),
         "entity": {
             "type": "choice",
@@ -514,6 +522,7 @@ def decide(
         include_tasks_p=_noul(answers.get("include_tasks")),
         include_crm_p=_noul(answers.get("include_crm")),
         include_mail_p=_noul(answers.get("include_mail")),
+        mail_list_only_p=_noul(answers.get("mail_list_only")),
         include_meetings_p=_noul(answers.get("include_meetings")),
         entity=entity,
         entity_p=entity_p,
