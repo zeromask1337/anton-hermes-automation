@@ -7,7 +7,7 @@
 !pyrightconfig.json
 !.env.example
 !scripts/*.sh
-!scripts/*.mjs
+!scripts/*.mts
 !config/hermes-config.yaml
 !config/himalaya/config.example.toml
 !skills/**/SKILL.md

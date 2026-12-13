@@ -25,8 +25,8 @@ RUN set -eux; \
     test -x "$(command -v mcp-b24)"
 
 # Fix wrong REST mappings in mcp-b24 0.4.0.
-COPY scripts/patch-mcp-b24.mjs /tmp/patch-mcp-b24.mjs
-RUN node /tmp/patch-mcp-b24.mjs && rm /tmp/patch-mcp-b24.mjs
+COPY scripts/patch-mcp-b24.mts /tmp/patch-mcp-b24.mts
+RUN node /tmp/patch-mcp-b24.mts && rm /tmp/patch-mcp-b24.mts
 
 # Test the same patched binaries as the gateway. Keep dev dependencies out of the shipped image.
 FROM runtime AS checks

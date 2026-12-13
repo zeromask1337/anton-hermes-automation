@@ -26,7 +26,7 @@ Find the exact action names and params in the tool schema, or with `bx24_call` o
 
 ## Known issues (mcp-b24 0.4.0)
 
-The image patches mcp-b24's request mappings (`scripts/patch-mcp-b24.mjs`), so these actions work: `bx24_users` add, `bx24_projects` create, `bx24_calendar` event_add/event_list/event_update/section_add, `bx24_disk` storage_list, `bx24_crm_stagehistory` list (needs `entityTypeId` and `entityId`).
+The image patches mcp-b24's request mappings (`scripts/patch-mcp-b24.mts`), so these actions work: `bx24_users` add, `bx24_projects` create, `bx24_calendar` event_add/event_list/event_update/section_add, `bx24_disk` storage_list, `bx24_crm_stagehistory` list (needs `entityTypeId` and `entityId`).
 
 Remapped to the methods this portal actually has:
 

@@ -63,8 +63,8 @@ The test container gets a fresh Hermes home, no host mounts and no account crede
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) and `mcp-b24`, patched by `scripts/patch-mcp-b24.mjs` |
-| `scripts/patch-mcp-b24.mjs` | Fixes mcp-b24 0.4.0 request mappings (user.add, sonet_group.create, calendar events/sections, disk storage list, crm.stagehistory.list) at image build |
+| `Dockerfile` | `nousresearch/hermes-agent` plus the pinned `himalaya` v3.0.0 CLI (sha256-checked) and `mcp-b24`, patched by `scripts/patch-mcp-b24.mts` |
+| `scripts/patch-mcp-b24.mts` | Fixes mcp-b24 0.4.0 request mappings (user.add, sonet_group.create, calendar events/sections, disk storage list, crm.stagehistory.list) at image build |
 | `plugins/jev-router/` | Hermes plugin: Jev routing before each turn, write and email-send approval gate, audit log. Mounted read-only into `/opt/data/plugins/jev-router` |
 | `docker-compose.yml` | `gateway` (default) and `dashboard` (profile) services, image `anton-hermes:local` built from `Dockerfile` |
 | `config/hermes-config.yaml` | seed config (model, provider) |

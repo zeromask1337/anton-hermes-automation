@@ -1,19 +1,21 @@
 #!/usr/bin/env node
 // Patches mcp-b24 0.4.0 request mappings that send wrong REST methods or wrap
 // params the Bitrix24 method does not accept. Runs at image build time.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 const root = "/opt/mcp-b24/node_modules/mcp-b24/dist/tools";
-const edits = [];
+type ToolFile = `${string}.js`;
+const edits = new Set<ToolFile>();
 
-function patch(file, from, to) {
+function patch(file: ToolFile, from: string, to: string): void {
   const p = path.join(root, file);
   const src = fs.readFileSync(p, "utf8");
   const count = src.split(from).length - 1;
   if (count !== 1) throw new Error(`${file}: expected 1 match, got ${count}: ${from.slice(0, 60)}`);
   fs.writeFileSync(p, src.replace(from, to));
-  edits.push(file);
+  edits.add(file);
 }
 
 // framework: allow a mapping to flatten `bodyParam` into the request body and
@@ -254,4 +256,8 @@ patch(
 // Not fixable here: mail.message.list and im.conference.list have no REST method on this
 // portal (404 even through bx24_call, which uses the same OAuth scopes).
 
-console.log(`patched ${edits.length} files`);
+// Replacement strings are JavaScript. Check every modified module before shipping the image.
+for (const file of edits) {
+  execFileSync(process.execPath, ["--check", path.join(root, file)], { stdio: "inherit" });
+}
+console.log(`patched and checked ${edits.size} files`);
