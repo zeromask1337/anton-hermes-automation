@@ -13,7 +13,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -192,12 +192,7 @@ def _probability(answer: dict[str, Any], selected: str) -> float:
     return float(value) if isinstance(value, (int, float)) else 0.5
 
 
-def _noul(answer: dict[str, Any]) -> float:
-    value = (answer or {}).get("noul")
-    return float(value) if isinstance(value, (int, float)) else 0.0
-
-
-def _noul_default(answer: Any, default: float) -> float:
+def _noul(answer: object, default: float = 0.0) -> float:
     """Fail-open noul read: a missing/odd answer yields ``default`` instead of 0.0."""
     if not isinstance(answer, dict):
         return default
@@ -385,7 +380,25 @@ def _questions() -> dict[str, Any]:
     }
 
 
-def _post(body: dict[str, Any], key: str) -> dict[str, Any]:
+class _Response(TypedDict):
+    answers: dict[str, dict[str, Any]]
+    model: str
+
+
+def _response(raw: bytes) -> _Response:
+    payload: object = json.loads(raw)
+    if not isinstance(payload, dict) or not isinstance(answers := payload.get("answers"), dict):
+        raise ValueError("Invalid Jev response")
+    for answer in answers.values():
+        if not isinstance(answer, dict):
+            raise ValueError("Invalid Jev answer")
+        probabilities = answer.get("probabilities")
+        if probabilities is not None and not isinstance(probabilities, dict):
+            raise ValueError("Invalid Jev probabilities")
+    return {"answers": answers, "model": str(payload.get("model") or "")}
+
+
+def _post(body: dict[str, Any], key: str) -> _Response:
     """POST the questions over a reused keep-alive connection; one clean retry on a dropped socket."""
     global _connection
     data = json.dumps(body).encode("utf-8")
@@ -424,7 +437,7 @@ def _post(body: dict[str, Any], key: str) -> dict[str, Any]:
                 raise
             if status >= 400:
                 raise ValueError(f"HTTP {status}: {raw[:300]!r}")
-            return json.loads(raw or b"{}") or {}
+            return _response(raw)
         raise last_exc or RuntimeError("systemOne request failed")
 
 
@@ -453,7 +466,7 @@ def decide(
     started = time.monotonic()
     try:
         response_json = _post(body, key)
-        answers = response_json.get("answers") or {}
+        answers = response_json["answers"]
     except (TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
         logger.warning("jev-router: systemOne failed, falling back to Claude via OpenCode Go: %s", exc)
         return Decision(error=str(exc))
@@ -545,11 +558,11 @@ def decide(
         shape_p=shape_p,
         relation=relation,
         relation_p=relation_p,
-        message_complete_p=_noul_default(answers.get("message_complete"), 1.0),
+        message_complete_p=_noul(answers.get("message_complete"), 1.0),
         forwarded_intent=forwarded_intent,
         forwarded_untrusted_p=_noul(answers.get("forwarded_untrusted")),
         latency_ms=latency_ms,
-        model=str(response_json.get("model") or ""),
+        model=response_json["model"],
     )
 
 
@@ -594,7 +607,7 @@ def rank_mail_candidates(
         "questions": questions,
     }
     try:
-        answers = _post(body, key).get("answers") or {}
+        answers = _post(body, key)["answers"]
     except (TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
         logger.warning("jev-router: mail ranking failed, using neutral scores: %s", exc)
         return fallback
