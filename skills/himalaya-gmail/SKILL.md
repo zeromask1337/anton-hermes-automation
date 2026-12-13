@@ -1,15 +1,28 @@
 ---
 name: himalaya-gmail
-description: "Read, search, draft and send Gmail through the himalaya v3 CLI. Use when asked about the user's email, to find or read a message, check unread mail, or draft or send a reply. Supersedes the bundled himalaya skill, whose commands are for v1."
-version: 1.0.0
+description: "Read, search, analyze, draft and send Gmail with Himalaya v3. Includes bulk reads and receipt frequency by merchant (чеки, частые покупки). Supersedes the bundled v1 himalaya skill."
 metadata:
+  version: "1.1.0"
   hermes:
     tags: [email, gmail, himalaya, imap]
 ---
 
 # Gmail via himalaya v3
 
-The `himalaya` binary (v3.0.0) is installed in the image. The account `gmail` is configured in `/opt/data/.config/himalaya/config.toml`. The terminal's `HOME` is `/opt/data/home`, so bare `himalaya` cannot find that file. Every command must pass `-c /opt/data/.config/himalaya/config.toml --account gmail`, as in the examples below. This is a v3 CLI, so do not use the v1 commands from the bundled himalaya skill (`folder list`, `envelope list --folder`, `template send`).
+Use the installed v3 CLI. The terminal has a different HOME, so pass `-c /opt/data/.config/himalaya/config.toml --account gmail` on every Himalaya invocation. The helper below already does this.
+
+## Receipt frequency
+
+For receipt analysis by frequency or merchant (e.g. «Где я покупаю чаще всего по чекам из почты?»), run this first in the terminal with `timeout=240`. One call covers search, body reads, deduplication and ranking.
+
+```sh
+python3 /opt/data/skills/himalaya-gmail/scripts/receipts.py
+```
+
+- The default is all dates in Gmail All Mail (`[Gmail]/Вся почта`), including archived mail. Narrow only as requested, for example `--date 2026-03`, `--mailbox INBOX` or `--top 5`.
+- Use the returned ranking directly. Report search matches, bodies fetched, ranked receipt emails and material exclusions. The helper searches чек, receipt, кассовом, платеже, ОФД and ofd. It checks inline text or HTML for payment evidence, a positive amount and a seller. Attachments and external links are outside this count.
+- These are receipt emails after removing identifiable duplicates. Different confirmations can still cover one purchase. Keep the seller names as reported and avoid guessing categories or brands from abbreviations. For requests about shopping only, spending, items or unique purchases, investigate the relevant evidence separately.
+- If fetching was incomplete, disclose it. On a failure, report the specific error. Avoid falling back to hundreds of single-message commands.
 
 ## Read
 

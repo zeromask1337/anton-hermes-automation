@@ -69,3 +69,4 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 - Secrets only in `.env` or the Hermes UI, never in config files or chat.
 - Gmail via himalaya: test the account from the container with `docker compose run --rm --no-deps --user "$(id -u):$(id -g)" -e HOME=/opt/data --entrypoint himalaya gateway --account gmail envelope list`.
 - The bundled `himalaya` skill documents v1 commands. Use `himalaya-gmail` for this v3 setup.
+- For a read-only receipt ranking, run `docker compose exec -T gateway python3 /opt/data/skills/himalaya-gmail/scripts/receipts.py`. It searches Gmail All Mail, reads inline text and HTML in batches and reports coverage. Counts refer to receipt emails after removing known duplicates. On existing installs, merge changes to `skills/himalaya-gmail/SKILL.md` and copy its `scripts/` directory into `data/hermes/skills/himalaya-gmail/`. Bootstrap preserves existing skills.
