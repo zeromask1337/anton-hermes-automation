@@ -19,7 +19,19 @@ The `himalaya` binary (v3.0.0) is installed in the image. The account `gmail` is
 - Search: `himalaya -c /opt/data/.config/himalaya/config.toml --account gmail envelope search "from:alice@example.com date:14d"`. Operators: `from:`, `to:`, `subject:`, `is:unread`, `has:attachment`, `date:`, `mid:`, `OR`, `-`, quoted phrases. Dates: `date:3d`, `date:2026-11-14`, ranges `date:2026-11..`.
 - Read one message: `himalaya -c /opt/data/.config/himalaya/config.toml --account gmail message read <ID> --mailbox INBOX`. Add `--json` for structured output.
 
-Message IDs are scoped to a mailbox. Re-list if you change mailboxes.
+## Bulk reads and analysis
+
+Keep IDs paired with their mailbox. INBOX and All Mail have separate UID spaces. Use `mailbox list --json` to find the mailbox with role `all` for an account-wide request. Combine alternative search terms with `OR`, follow `nextPage` with `--page-token`, check `errors`, and handle null senders and subjects.
+
+For multiple bodies, use one IMAP fetch per bounded batch. This example reads three UIDs from INBOX.
+
+```sh
+himalaya -c /opt/data/.config/himalaya/config.toml --account gmail --json imap fetch 101,102,103 --mailbox INBOX --body
+```
+
+Pipe the output to a local parser. Match `messages[]` by `uid`, base64-decode each `body` and parse the MIME bytes. This leaves read flags alone. Keep raw mail out of tool output and scratch files. The single-message `message read` command accepts only one ID.
+
+For larger jobs reuse `scripts/mail_batch.py` from this skill. `search(query, mailbox)` returns a UID map. `read_many(envelopes, parse, mailbox)` calls a local function on each raw message and returns results by UID. It pipes batches through `himalaya --json repl` with up to four concurrent sessions. Check for missing UIDs. Keep REPL commands limited to reads and never interpolate email content into commands.
 
 ## Draft and send
 
@@ -42,3 +54,4 @@ Message IDs are scoped to a mailbox. Re-list if you change mailboxes.
 - Do not paste whole messages into a group chat. Summarize the part that answers the question.
 - Never print, log or store the app password. It comes from `GMAIL_APP_PASSWORD` in the environment.
 - If a command fails with an auth error, say so. Do not try other passwords or config files.
+- Check that the configured email and IMAP username match the intended Gmail account. The seed placeholder `you@gmail.com` cannot authenticate.
