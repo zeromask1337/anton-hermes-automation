@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .gate import as_dict
+
 logger = logging.getLogger(__name__)
 
 TOOL = "mcp__bitrix24__bx24_call"
@@ -245,7 +247,9 @@ def _tasks_reply() -> Optional[str]:
     if not tasks:
         return "Задачи в Битрикс24: данных нет."
 
-    total = result.get("total") if isinstance(result.get("total"), int) else len(tasks)
+    total = result.get("total")
+    if not isinstance(total, int):
+        total = len(tasks)
     body: list[str] = []
     used = 0
     for task in tasks[:LIMIT]:
@@ -753,7 +757,7 @@ def fetch_preview(op: dict[str, Any]) -> dict[str, str]:
     if not isinstance(op, dict):
         return {}
     try:
-        args = op.get("args") if isinstance(op.get("args"), dict) else {}
+        args = as_dict(op.get("args"))
         kind, tool, action = _preview_target(op.get("tool"), args)
         preview: dict[str, str] = {}
         rid = _deep_value(args, PREVIEW_ID_KEYS)

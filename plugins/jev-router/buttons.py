@@ -132,7 +132,7 @@ def supported(op: dict[str, Any]) -> bool:
     if op.get("label") == "email send":
         return True
     if tool == "terminal":
-        args = op.get("args") if isinstance(op.get("args"), dict) else {}
+        args = gate.as_dict(op.get("args"))
         command = str(args.get("command") or "")
         return bool(gate.EMAIL_SEND.search(command))
     return False
@@ -384,7 +384,7 @@ async def _expire_later(adapter: Any, chat_id: str, card_id: str, msg: Any) -> N
         card = gate.expire_card(card_id)
         if card is None:
             return
-        op = card.get("op") if isinstance(card.get("op"), dict) else {}
+        op = gate.as_dict(card.get("op"))
         gate.audit({"session": card.get("sender"), "op": op.get("label"), "outcome": "expired"})
         message_id = getattr(msg, "message_id", None)
         if message_id is None:
@@ -417,17 +417,13 @@ def _result_line(payload: Optional[dict[str, Any]], op: Optional[dict[str, Any]]
 
 
 def _error_line(payload: Any = None, op: Optional[dict[str, Any]] = None) -> str:
-    """Friendly error line, upgraded by ``jev.classify_error`` when that helper exists."""
-    message = _result_line(None, op)
-    classify = getattr(jev, "classify_error", None)
-    if callable(classify):
-        try:
-            _error_class, friendly = classify(str(payload or ""))
-            if str(friendly or "").strip():
-                message = str(friendly).strip()
-        except Exception:
-            logger.debug("jev-router: classify_error failed", exc_info=True)
-    return message
+    try:
+        _, friendly = jev.classify_error(str(payload or ""))
+        if friendly.strip():
+            return friendly.strip()
+    except Exception:
+        logger.debug("jev-router: classify_error failed", exc_info=True)
+    return _result_line(None, op)
 
 
 def _paged_text(result: Any) -> str:
@@ -527,7 +523,7 @@ async def _handle_edit(query: Any, card_id: str, action: str, value: str) -> Non
     if card is None:
         await query.answer("⏱ Карточка устарела", show_alert=True)
         return
-    op = card.get("op") if isinstance(card.get("op"), dict) else {}
+    op = gate.as_dict(card.get("op"))
     text = str(card.get("text") or gate.confirmation_text(op, with_buttons=True))
 
     if action == "edit":
@@ -563,7 +559,9 @@ async def _handle_edit(query: Any, card_id: str, action: str, value: str) -> Non
     if updated is None:
         await query.answer("⏱ Карточка устарела", show_alert=True)
         return
-    new_op = updated.get("op") if isinstance(updated.get("op"), dict) else op
+    new_op = updated.get("op")
+    if not isinstance(new_op, dict):
+        new_op = op
     gate.audit({"session": card.get("sender"), "op": new_op.get("label"), "outcome": "edited_by_button"})
     await query.answer("📅 Срок обновлён")
     await _edit_query(query, str(updated.get("text") or text), _keyboard(card_id, new_op))
@@ -581,7 +579,7 @@ async def _handle_confirm(query: Any, card_id: str, action: str) -> None:
         return
     cancel_timer(card_id)
 
-    op = card.get("op") if isinstance(card.get("op"), dict) else {}
+    op = gate.as_dict(card.get("op"))
     text = str(card.get("text") or gate.confirmation_text(op, with_buttons=True))
     session_key = str(card.get("session_key") or session_for(str(card.get("sender") or "")))
     retry = action == "retry"
@@ -635,7 +633,7 @@ async def _handle_undo(query: Any, undo_id: str) -> None:
         await query.answer("Это не ваша отмена" if reason == "wrong_user" else "Уже отменено")
         return
     await query.answer("Отменяю…")
-    undo_op = entry.get("op") if isinstance(entry.get("op"), dict) else {}
+    undo_op = gate.as_dict(entry.get("op"))
     payload = await asyncio.get_running_loop().run_in_executor(None, fastpath.execute_confirmed, undo_op)
     gate.audit({
         "session": entry.get("session_key"),
@@ -719,15 +717,15 @@ async def _handle_ambiguity(query: Any, aid: str, index_text: str) -> None:
     if entry is None:
         await query.answer("Это не ваш запрос" if reason == "wrong_user" else "Выбор устарел")
         return
-    options = entry.get("options") if isinstance(entry.get("options"), list) else []
+    options = entry.get("options")
     try:
         index = int(index_text)
     except (TypeError, ValueError):
         index = -1
-    if not 0 <= index < len(options):
+    if not isinstance(options, list) or not 0 <= index < len(options):
         await query.answer("Выбор устарел")
         return
-    option = options[index] if isinstance(options[index], dict) else {}
+    option = gate.as_dict(options[index])
     raw_text = str(entry.get("raw_text") or "")
     await query.answer()
 
@@ -736,7 +734,7 @@ async def _handle_ambiguity(query: Any, aid: str, index_text: str) -> None:
         try:
             from . import queries
 
-            spec = option.get("spec") if isinstance(option.get("spec"), dict) else {}
+            spec = gate.as_dict(option.get("spec"))
             result = await asyncio.get_running_loop().run_in_executor(
                 None, queries.execute, spec, raw_text,
             )

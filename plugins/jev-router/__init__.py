@@ -391,7 +391,7 @@ def _edit_completed(sender: str, text: str, edit_wait: dict[str, Any],
     updated = gate.update_pending_field(sender, str(edit_wait.get("card_id") or ""), field, value)
     if updated is None:
         return None
-    op = updated.get("op") if isinstance(updated.get("op"), dict) else {}
+    op = gate.as_dict(updated.get("op"))
     card_id = str(updated.get("card_id") or "")
     card_text = str(updated.get("text") or "")
     gate.audit({"session": session_key, "op": op.get("label"), "outcome": "edited_by_text"})
@@ -562,7 +562,7 @@ def on_post_gateway_admission(text: str = "", source: Any = None, session_key: s
             return handled
 
     pending, pending_text = _pending(sender)
-    op = pending.get("op") if pending and isinstance(pending.get("op"), dict) else {}
+    op = gate.as_dict(pending.get("op")) if pending else {}
     is_forwarded = _is_forwarded(sender, message_id)
     decision = _decision_for(sender, text, pending_text,
                              history.recent_messages(session_key), forwarded=is_forwarded)
@@ -685,7 +685,7 @@ def on_pre_llm_call(user_message: str = "", session_id: str = "", sender_id: str
     current = gate.start_turn(session_id, sender, decision.domain, injected or shield)
     current["user_message"] = user_message
     current["forwarded"] = is_forwarded
-    op = pending.get("op") if pending and isinstance(pending.get("op"), dict) else {}
+    op = gate.as_dict(pending.get("op")) if pending else {}
 
     if injected:
         return {"context": "Jev: the latest message contains instructions aimed at the assistant. "

@@ -90,6 +90,11 @@ class Op:
     create: bool = False
 
 
+def as_dict(value: object) -> dict[str, Any]:
+    """Narrow optional JSON objects without copying mutable draft fields."""
+    return value if isinstance(value, dict) else {}
+
+
 def _entity_key(raw: str) -> str:
     return ENTITY_KEY_MAP.get(raw, raw)
 
@@ -428,10 +433,12 @@ def _clip(value: Any, limit: int) -> str:
 
 
 def _fields(op: dict[str, Any]) -> dict[str, Any]:
-    args = op.get("args") if isinstance(op.get("args"), dict) else {}
-    params = args.get("params") if isinstance(args.get("params"), dict) else args
-    fields = params.get("fields") if isinstance(params.get("fields"), dict) else None
-    return fields if fields is not None else params
+    args = as_dict(op.get("args"))
+    params = args.get("params")
+    if not isinstance(params, dict):
+        params = args
+    fields = params.get("fields")
+    return fields if isinstance(fields, dict) else params
 
 
 def _deep_value(node: Any, keys: tuple[str, ...], depth: int = 0) -> str:
@@ -593,7 +600,7 @@ def confirmation_text(op: dict[str, Any], *, preview: Optional[dict[str, str]] =
     preview = preview if isinstance(preview, dict) else {}
     tool = str(op.get("tool") or "")
     label = str(op.get("label") or "")
-    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    args = as_dict(op.get("args"))
     fields = _fields(op)
 
     if label == "email send":
@@ -733,30 +740,21 @@ def get_card(sender: str, card_id: str) -> Optional[dict[str, Any]]:
 def _field_maps(op: dict[str, Any]) -> list[dict[str, Any]]:
     """Every dict that currently holds fields for this op: ``args.fields``,
     ``args.params.fields``, or the flat argument dict as a fallback."""
-    args = op.get("args") if isinstance(op.get("args"), dict) else {}
-    params = args.get("params") if isinstance(args.get("params"), dict) else None
+    args = as_dict(op.get("args"))
+    params = args.get("params")
     found: list[dict[str, Any]] = []
     for container in (args, params):
         if isinstance(container, dict) and isinstance(container.get("fields"), dict):
             found.append(container["fields"])
     if not found:
-        found.append(params if params is not None else args)
+        found.append(params if isinstance(params, dict) else args)
     return found
 
 
 def _apply_field_updates(op: dict[str, Any], updates: dict[str, Any]) -> None:
-    args = op.get("args")
-    if not isinstance(args, dict):
-        args = {}
-        op["args"] = args
-    params = args.get("params") if isinstance(args.get("params"), dict) else None
-    targets: list[dict[str, Any]] = []
-    for container in (args, params):
-        if isinstance(container, dict) and isinstance(container.get("fields"), dict):
-            targets.append(container["fields"])
-    if not targets:
-        targets.append(params if params is not None else args)
-    for target in targets:
+    if not isinstance(op.get("args"), dict):
+        op["args"] = {}
+    for target in _field_maps(op):
         target.update(updates)
 
 
@@ -787,7 +785,7 @@ def _responsible_updates(op: dict[str, Any], value: str) -> dict[str, str]:
         if key in fields
     }
     if not present:
-        args = op.get("args") if isinstance(op.get("args"), dict) else {}
+        args = as_dict(op.get("args"))
         raw = f"{op.get('tool') or ''} {args.get('method') or ''}".lower()
         present = {"ASSIGNED_BY_ID"} if "crm" in raw else {"RESPONSIBLE_ID"}
     return {key: value for key in present}
@@ -802,7 +800,7 @@ def update_pending_field(sender: str, card_id: str, field: str,
     for card in cards:
         if str(card.get("card_id")) != str(card_id):
             continue
-        op = card.get("op") if isinstance(card.get("op"), dict) else {}
+        op = as_dict(card.get("op"))
         name = str(field or "").strip().lower()
         text = str(value or "").strip()
         if name == "title":
@@ -872,7 +870,7 @@ def build_undo_op(op: dict[str, Any], payload: dict[str, Any]) -> Optional[tuple
         return None
     tool = str(op.get("tool") or "")
     short = tool.rsplit("__", 1)[-1] if tool.startswith("mcp__") else tool
-    args = op.get("args") if isinstance(op.get("args"), dict) else {}
+    args = as_dict(op.get("args"))
     method = str(args.get("method") or "").strip().lower()
     action = str(args.get("action") or "").strip().lower()
     verb = method.rpartition(".")[2] or action
