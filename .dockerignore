@@ -1,0 +1,19 @@
+# Allow only the public inputs used by the runtime build and the isolated checks.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!tsconfig.json
+!pyrightconfig.json
+!.env.example
+!scripts/*.sh
+!scripts/*.mjs
+!config/hermes-config.yaml
+!config/himalaya/config.example.toml
+!skills/**/SKILL.md
+!skills/**/scripts/*.py
+!plugins/jev-router/*.py
+!plugins/jev-router/plugin.yaml
+!tests/*.py
+!tests/*.mts
+!tests/*.sh

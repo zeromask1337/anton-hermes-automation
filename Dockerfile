@@ -1,5 +1,5 @@
 # Upstream Hermes image plus the himalaya CLI (himalaya-gmail skill) and the mcp-b24 Bitrix24 MCP server.
-FROM nousresearch/hermes-agent:latest
+FROM nousresearch/hermes-agent:latest AS runtime
 
 ARG TARGETARCH
 ARG MCP_B24_VERSION=0.4.0
@@ -24,6 +24,17 @@ RUN set -eux; \
     ln -s /opt/mcp-b24/node_modules/.bin/mcp-b24 /usr/local/bin/mcp-b24; \
     test -x "$(command -v mcp-b24)"
 
-# Fix wrong REST mappings in mcp-b24 0.4.0 (see scripts/patch-mcp-b24.mjs).
+# Fix wrong REST mappings in mcp-b24 0.4.0.
 COPY scripts/patch-mcp-b24.mjs /tmp/patch-mcp-b24.mjs
 RUN node /tmp/patch-mcp-b24.mjs && rm /tmp/patch-mcp-b24.mjs
+
+# Test the same patched binaries as the gateway. Keep dev dependencies out of the shipped image.
+FROM runtime AS checks
+WORKDIR /checks
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY . .
+ENV PYTHONPATH=/opt/hermes PYTHONDONTWRITEBYTECODE=1 HOME=/opt/data HERMES_HOME=/opt/data
+ENTRYPOINT ["bash", "tests/run.sh"]
+
+FROM runtime

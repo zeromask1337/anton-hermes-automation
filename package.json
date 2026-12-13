@@ -1,0 +1,13 @@
+{
+  "name": "anton-hermes-automation",
+  "private": true,
+  "scripts": {
+    "check": "bash scripts/check.sh",
+    "typecheck": "tsc --noEmit && pyright"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "pyright": "1.1.414",
+    "typescript": "7.0.2"
+  }
+}

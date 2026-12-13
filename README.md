@@ -43,6 +43,22 @@ Dashboard (optional, loopback only, needs `HERMES_DASHBOARD_BASIC_AUTH_*` in `.e
 docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 ```
 
+## Checks
+
+Run `bash scripts/check.sh` from the checkout with Docker, BuildKit and the Compose plugin available.
+The first build downloads the runtime image, pinned CLIs and development dependencies.
+
+The script checks shell syntax, Compose configuration and tracked files. It builds a separate Docker
+target with strict TypeScript and Pyright, then runs the checks with external networking disabled.
+The test container gets a fresh Hermes home, no host mounts and no account credentials.
+
+- Bootstrap must preserve local edits, Telegram allowlists and the OAuth token path.
+- Hermes runs the receipt task against a scripted model and a local IMAP mailbox. A larger run checks
+  pagination, parallel read-only fetches, deduplication and incomplete results.
+- Two Hermes processes exercise confirmation, cancellation and replay through the plugin hooks.
+  Recording tools capture outbound writes. The patched Bitrix24 MCP server runs separately against
+  a local HTTPS service to verify request mapping and OAuth rotation across restarts.
+
 ## Layout
 
 | Path | Purpose |
