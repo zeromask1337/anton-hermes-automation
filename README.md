@@ -47,6 +47,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 
 Run `bash scripts/check.sh` from the checkout with Docker, BuildKit and the Compose plugin available.
 The first build downloads the runtime image, pinned CLIs and development dependencies.
+GitHub Actions runs the same command on pushes and pull requests.
 
 The script checks shell syntax, Compose configuration and tracked files. It builds a separate Docker
 target with strict TypeScript and Pyright, then runs the checks with external networking disabled.
