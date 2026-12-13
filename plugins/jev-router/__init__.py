@@ -793,7 +793,38 @@ def on_tool_start(session_id: str = "", tool_name: str = "", args: Any = None, *
     status.on_tool_start(session_id, tool_name, args)
 
 
+_RUSSIAN_STALL = re.compile(
+    r"(?:(?:^|[.!?\n])\s*(?:теперь|сейчас|далее|дальше)\s+(?:я\s+)?"
+    r"(?:соберу|проверю|поищу|найду|проанализирую|посчитаю|подсчитаю|сравню|сгруппирую)"
+    r"\b[^.!?\n]{0,120}|\bещ[её] не (?:собран[аыо]?|посчитан[аыо]?),\s*это следующий шаг)"
+    r"[.:…]?$", re.I,
+)
+
+
+def install_stall_guard(helpers: Any) -> None:
+    # Hermes imports this predicate inside each final-response check. Keep its native
+    # tool availability, retry budget and interim-message handling in control.
+    original = getattr(helpers, "trailing_continue_intent", None)
+    if not callable(original) or getattr(original, "_jev_russian", False):
+        return
+
+    def should_continue(text: str) -> bool:
+        if original(text):
+            return True
+        reply = (text or "").strip()
+        return len(reply) <= 400 and bool(_RUSSIAN_STALL.search(reply))
+
+    setattr(should_continue, "_jev_russian", True)
+    helpers.trailing_continue_intent = should_continue
+
+
 def register(ctx: Any) -> None:
+    try:
+        from agent import agent_runtime_helpers
+    except ImportError:
+        logger.warning("jev-router: Hermes stall guard unavailable")
+    else:
+        install_stall_guard(agent_runtime_helpers)
     buttons.register_handler(ctx)
     ctx.register_hook("pre_gateway_dispatch", on_pre_gateway_dispatch)
     ctx.register_hook("post_gateway_admission", on_post_gateway_admission)
