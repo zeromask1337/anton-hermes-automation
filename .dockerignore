@@ -7,6 +7,8 @@
 !pyrightconfig.json
 !.env.example
 !scripts/*.sh
+!scripts/onboard.py
+!scripts/onboard_ui.py
 !scripts/*.mts
 !config/hermes-config.yaml
 !config/himalaya/config.example.toml

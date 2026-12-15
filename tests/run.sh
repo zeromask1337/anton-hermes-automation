@@ -6,6 +6,8 @@ if [[ -e .env || -e data || -e meetings || -e /opt/data/config.yaml ]]; then
   exit 1
 fi
 npm run typecheck
+python3 tests/onboarding.py
+python3 tests/agent_onboarding.py
 bash scripts/init.sh
 diff -r skills data/hermes/skills
 cmp config/hermes-config.yaml data/hermes/config.yaml
