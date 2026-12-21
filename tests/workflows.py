@@ -1,9 +1,11 @@
 """Gateway integration and the receipt task through the real Hermes agent and CLI."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import fcntl
 import json
 import os
 from pathlib import Path
+from select import select
 import ssl
 import subprocess
 import sys
@@ -183,13 +185,14 @@ def archive_flow():
         missing = subprocess.run(cmd, capture_output=True, timeout=15)
         assert missing.returncode and b"second IMAP account" in missing.stderr
         override = subprocess.run([*cmd, "--account", "gmail"], capture_output=True, timeout=15)
-        assert override.returncode and not (HOME / "mail-archive").exists()
+        assert override.returncode and not list((HOME / "mail-archive").rglob("*.eml"))
         archive = HOME / ".config/himalaya/archive.toml"
         archive.write_bytes(archive.with_name("config.toml").read_bytes())
         wrong = subprocess.run(cmd, capture_output=True, timeout=15)
         assert wrong.returncode and b"dedicated archive account" in wrong.stderr
         os.environ["ARCHIVE_IMAP_PASSWORD"] = "fixture-secret"
         export_second_account(cmd)
+        background_sync(cmd)
         del os.environ["ARCHIVE_IMAP_PASSWORD"]
         assert gmail.connections == 0
     print("PASS  Read-only second mailbox, no Gmail connections, EML copies and retries")
@@ -233,8 +236,50 @@ def export_second_account(cmd: list[str]):
         assert set(imap.selections) == {"Invoices"}
         conflict = Path(report["directory"]) / "1.eml"
         conflict.write_bytes(b"local edit")
+        imap.count = 3
         failed = subprocess.run(custom, capture_output=True, timeout=15)
         assert failed.returncode and b"conflicts" in failed.stderr and conflict.read_bytes() == b"local edit"
+        assert json.loads(failed.stdout)["saved"] == 1 and (conflict.parent / "3.eml").exists()
+
+
+def background_sync(cmd: list[str]):
+    root = HOME / "mail-archive"
+    for extra in (["--interval", "0"], ["--interval", "1", "--limit", "3"]):
+        assert subprocess.run([*cmd, *extra], capture_output=True, timeout=10).returncode
+    with mailbox(2, "search", archive=True) as imap:
+        with (root / ".archive.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            busy = subprocess.run(cmd, capture_output=True, timeout=10)
+            assert busy.returncode and b"running" in busy.stderr
+            assert imap.connections == 0
+
+        with subprocess.Popen([*cmd, "--interval", "1"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, bufsize=0) as worker:
+            def line() -> bytes:
+                assert worker.stdout and select([worker.stdout], [], [], 10)[0], "Sync timed out"
+                output = worker.stdout.readline()
+                assert output and b"fixture-secret" not in output and b"example.test" not in output
+                return output
+
+            try:
+                assert b"Retrying" in line()
+                imap.failure = ""
+                first = json.loads(line())
+                assert first["saved"] == 2 and not first["missing"]
+                folder = Path(first["directory"])
+                imap.count = 3
+                second = json.loads(line())
+                assert second["saved"] == 1 and second["skipped"] == 2
+                assert [sorted(batch) for batch in imap.reads] == [[1, 2], [3]], imap.reads
+                imap.count = 2
+                assert json.loads(line())["saved"] == 0
+                assert (folder / "3.eml").read_bytes() == receipt(3)
+            finally:
+                worker.terminate()
+                worker.wait(timeout=5)
+        assert set(imap.selections) == {"INBOX"}
+        assert json.loads(subprocess.check_output(cmd, timeout=10))["saved"] == 0
+    print("PASS  Background sync, overlap protection, reconnect, new delivery and remote removal")
 
 
 def agent_flow():

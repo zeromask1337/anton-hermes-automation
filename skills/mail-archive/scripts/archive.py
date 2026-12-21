@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from urllib.parse import urlsplit
 
@@ -92,8 +94,7 @@ def batches(pending: dict[int, int]):
         yield batch
 
 
-def export(mailbox: str, root: Path, limit: int | None) -> dict:
-    folder = destination(root, mailbox)
+def export(mailbox: str, folder: Path, limit: int | None, sizes: dict[int, int]) -> dict:
     # A single UID SEARCH snapshots the IDs without shifting page boundaries.
     result = request("search", "--mailbox", mailbox)
     ids = result["ids"]
@@ -103,50 +104,90 @@ def export(mailbox: str, root: Path, limit: int | None) -> dict:
         raise MailError("Expected numeric IMAP UIDs")
     ids = sorted(set(ids), reverse=True)[:limit]
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    saved = skipped = 0
+    saved = skipped = conflicts = 0
     for start in range(0, len(ids), 500):
         pending: dict[int, int] = {}
-        for uid, row in fetch(mailbox, ids[start:start + 500], "size").items():
-            size = row["size"]
-            if type(size) is not int or size <= 0:
-                raise MailError("Invalid IMAP message size")
+        chunk = ids[start:start + 500]
+        # IMAP sizes are immutable within one folder and UIDVALIDITY epoch.
+        unknown = [uid for uid in chunk if uid not in sizes]
+        if unknown:
+            for uid, row in fetch(mailbox, unknown, "size").items():
+                size = row["size"]
+                if type(size) is not int or size <= 0:
+                    raise MailError("Invalid IMAP message size")
+                sizes[uid] = size
+        for uid in chunk:
+            if uid not in sizes:
+                continue
+            size = sizes[uid]
             path = folder / f"{uid}.eml"
             if not path.exists():
                 pending[uid] = size
             elif path.is_symlink() or not path.is_file() or path.stat().st_size != size:
-                raise MailError(f"Existing copy {uid}.eml conflicts with server. Preserved original.")
+                conflicts += 1
             else:
                 skipped += 1
         for batch in batches(pending):
             for uid, row in fetch(mailbox, batch, "body").items():
                 raw = base64.b64decode(row["body"], validate=True)
                 if len(raw) != pending[uid]:
-                    raise MailError(f"Size mismatch for UID {uid}. Incomplete copy discarded.")
+                    del sizes[uid]  # Refresh metadata on the next pass.
+                    continue
                 save(folder / f"{uid}.eml", raw)
                 saved += 1
     return dict(directory=str(folder), selected=len(ids), saved=saved, skipped=skipped,
-                missing=len(ids) - saved - skipped)
+                conflicts=conflicts, missing=len(ids) - saved - skipped - conflicts)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mailbox", default="INBOX", help="Second account folder (default: INBOX)")
     parser.add_argument("--out", type=Path, default=Path("/opt/data/mail-archive"))
-    parser.add_argument("--limit", type=int, help="Only the N highest UIDs, including existing copies")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--limit", type=int, help="Only the N highest UIDs, including existing copies")
+    mode.add_argument("--interval", type=int, help="Repeat after this many seconds, including after errors")
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
-    try:
-        report = export(args.mailbox, args.out, args.limit)
-    except MailError as exc:
-        sys.exit(str(exc))
-    except OSError as exc:
-        sys.exit(f"Archive file error ({exc.strerror})")
-    except (ValueError, KeyError, TypeError, AttributeError):
-        sys.exit("Invalid Himalaya configuration or response")
-    print(json.dumps(report))
-    if report["missing"]:
-        sys.exit("Some messages could not be copied. Rerun to retry.")
+    if args.interval is not None and args.interval <= 0:
+        parser.error("--interval must be positive")
+
+    previous = None
+    sizes: dict[int, int] = {}
+    while True:
+        error = None
+        try:
+            args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # A manual run and the worker may share the same host directory.
+            with (args.out / ".archive.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise MailError("Another archive export is running") from None
+                folder = destination(args.out, args.mailbox)
+                if folder != previous:
+                    sizes.clear()
+                    previous = folder
+                report = export(args.mailbox, folder, args.limit, sizes)
+            print(json.dumps(report), flush=True)
+            if report["conflicts"]:
+                error = "Existing copies have conflicts. Preserved local files."
+            elif report["missing"]:
+                error = "Some messages could not be copied."
+        except MailError as exc:
+            error = str(exc)
+        except OSError as exc:
+            error = f"Archive file error ({exc.strerror})"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            error = "Invalid Himalaya configuration or response"
+
+        if args.interval is None:
+            if error:
+                sys.exit(error)
+            return
+        if error:
+            print(f"{error} Retrying in {args.interval} seconds.", file=sys.stderr, flush=True)
+        time.sleep(args.interval)
 
 
 if __name__ == "__main__":

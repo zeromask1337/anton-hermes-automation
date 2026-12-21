@@ -11,6 +11,7 @@ if [ ! -f .env ]; then
 fi
 
 mkdir -p data/hermes/skills data/hermes/.config/himalaya meetings
+mkdir -p -m 700 data/hermes/mail-archive
 if [ ! -f data/hermes/config.yaml ]; then
   cp config/hermes-config.yaml data/hermes/config.yaml
   echo "seeded data/hermes/config.yaml"

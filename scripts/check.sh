@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 for file in scripts/*.sh tests/*.sh; do bash -n "$file"; done
-docker compose --env-file .env.example --profile dashboard config --no-env-resolution --quiet
+docker compose --env-file .env.example --profile dashboard --profile mail-sync config --no-env-resolution --quiet
 if git ls-files | grep -E '(^|/)(__pycache__|node_modules|data|meetings)/|\.pyc$|(^|/)\.env$'; then
   echo "Refusing tracked local state, credentials or build artifacts" >&2
   exit 1
