@@ -178,15 +178,32 @@ def bulk_flow():
 
 
 def archive_flow():
-    cmd = [sys.executable, str(Path(HELPER).with_name("archive.py"))]
-    with mailbox(501) as imap:
+    cmd = [sys.executable, "/opt/data/skills/mail-archive/scripts/archive.py"]
+    with mailbox(3) as gmail:
+        missing = subprocess.run(cmd, capture_output=True, timeout=15)
+        assert missing.returncode and b"second IMAP account" in missing.stderr
+        override = subprocess.run([*cmd, "--account", "gmail"], capture_output=True, timeout=15)
+        assert override.returncode and not (HOME / "mail-archive").exists()
+        archive = HOME / ".config/himalaya/archive.toml"
+        archive.write_bytes(archive.with_name("config.toml").read_bytes())
+        wrong = subprocess.run(cmd, capture_output=True, timeout=15)
+        assert wrong.returncode and b"dedicated archive account" in wrong.stderr
+        os.environ["ARCHIVE_IMAP_PASSWORD"] = "fixture-secret"
+        export_second_account(cmd)
+        del os.environ["ARCHIVE_IMAP_PASSWORD"]
+        assert gmail.connections == 0
+    print("PASS  Read-only second mailbox, no Gmail connections, EML copies and retries")
+
+
+def export_second_account(cmd: list[str]):
+    with mailbox(501, archive=True) as imap:
         trial = json.loads(subprocess.check_output([*cmd, "--limit", "2"], timeout=15))
         folder = Path(trial["directory"])
         assert folder.parent == HOME / "mail-archive"
         assert trial["saved"] == 2 and sorted(imap.reads[0]) == [500, 501]
         report = json.loads(subprocess.check_output(cmd, timeout=30))
         assert report["saved"] == 499 and report["skipped"] == 2 and not report["missing"]
-        assert set(imap.selections) == {'"[Gmail]/All Mail"'}
+        assert set(imap.selections) == {"INBOX"}
         assert sorted(uid for batch in imap.reads for uid in batch) == list(range(1, 502))
         assert (folder / "12.eml").read_bytes() == receipt(12)
         assert (folder / "12.eml").stat().st_mode & 0o077 == 0
@@ -194,30 +211,30 @@ def archive_flow():
         imap.reads.clear()
         assert json.loads(subprocess.check_output(cmd, timeout=15))["skipped"] == 501
         assert not imap.reads
-        config = HOME / ".config/himalaya/config.toml"
-        config.write_text(config.read_text().replace('username = "demo"', 'username = "other"'))
+        config = HOME / ".config/himalaya/archive.toml"
+        config.write_text(config.read_text().replace('username = "archive"', 'username = "other"'))
         other = json.loads(subprocess.check_output([*cmd, "--limit", "1"], timeout=15))
         assert other["directory"] != str(folder) and other["saved"] == 1
 
-    with mailbox(2, "no-all") as imap:
+    with mailbox(2, "search", archive=True) as imap:
         failed = subprocess.run(cmd, capture_output=True, timeout=15)
-        assert failed.returncode and b"--mailbox" in failed.stderr and not imap.reads
-        inbox = [*cmd, "--mailbox", "INBOX", "--out", "/opt/data/custom"]
+        assert failed.returncode and b"Archive IMAP" in failed.stderr and not imap.reads
+        imap.selections.clear()
+        custom = [*cmd, "--mailbox", "Invoices", "--out", "/opt/data/custom"]
         imap.failure = "wrong-size"
-        failed = subprocess.run(inbox, capture_output=True, timeout=15)
+        failed = subprocess.run(custom, capture_output=True, timeout=15)
         assert failed.returncode and not list((HOME / "custom").rglob("*.eml"))
         imap.failure = "missing"
-        partial = subprocess.run(inbox, capture_output=True, timeout=15)
+        partial = subprocess.run(custom, capture_output=True, timeout=15)
         assert partial.returncode and json.loads(partial.stdout)["missing"] == 1
         imap.failure = ""
-        report = json.loads(subprocess.check_output(inbox, timeout=15))
+        report = json.loads(subprocess.check_output(custom, timeout=15))
         assert report["saved"] == report["skipped"] == 1 and not report["missing"]
-        assert set(imap.selections) == {"INBOX"}
+        assert set(imap.selections) == {"Invoices"}
         conflict = Path(report["directory"]) / "1.eml"
         conflict.write_bytes(b"local edit")
-        failed = subprocess.run(inbox, capture_output=True, timeout=15)
+        failed = subprocess.run(custom, capture_output=True, timeout=15)
         assert failed.returncode and b"conflicts" in failed.stderr and conflict.read_bytes() == b"local edit"
-    print("PASS  Local EML copies, account isolation, retries and read-only mailbox discovery")
 
 
 def agent_flow():

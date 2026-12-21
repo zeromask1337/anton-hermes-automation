@@ -62,7 +62,7 @@ def wizard(root: Path, *answers: str, status: int = 0, screen: bool = False,
             if process.poll() is None:
                 process.kill()
     text = output.decode()
-    for secret in (KEY, BOT, WEBHOOK, PASSWORD, PASSWORD.replace(" ", ""), "fake-oauth"):
+    for secret in (KEY, BOT, WEBHOOK, PASSWORD, PASSWORD.replace(" ", ""), "fake-oauth", "fake-archive"):
         assert secret not in text, "Wizard echoed a secret"
     return text
 
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert "Вставьте токен" in result and not env.exists()
     down = "\x1bOB"  # xterm application cursor mode
     result = wizard(root, KEY, "\r", BOT, "\r123x\x7f\r", down, "\rname@example.com\rАлёна\r",
-                    PASSWORD, "\r", down, "\r", WEBHOOK, "\r", down, "\r\r", screen=True, size=(15, 103))
+                    PASSWORD, "\r\r", down, "\r", WEBHOOK, "\r", down, "\r\r", screen=True, size=(15, 103))
     assert "Шаг 1 из 4" in result and "❯" in result
     assert "Настройки сохранены" in result and not (root / "docker-call").exists()
     assert "TELEGRAM_ALLOWED_USERS=123\n" in env.read_text() and "BX24_MODE=webhook" in env.read_text()
@@ -93,11 +93,11 @@ with tempfile.TemporaryDirectory() as folder:
     env.unlink()
     shutil.rmtree(root / "data")
 
-    result = wizard(root, KEY, BOT, "123", "Нет", "", "")
+    result = wizard(root, KEY, BOT, "123", "Нет", "", "", "")
     assert "Настройка Hermes" in result and "Настройка отменена" in result
     assert not env.exists() and not home.exists()
 
-    result = wizard(root, "", KEY, "invalid", BOT, "*", "123, 456", "", "", "может быть", "Да", "н")
+    result = wizard(root, "", KEY, "invalid", BOT, "*", "123, 456", "", "", "", "может быть", "Да", "н")
     assert "Введите числовой ID" in result and "docker compose up" in result
     assert "Введите «да» или «нет»" in result and "Настройки сохранены" in result
     assert not (root / "docker-call").exists()
@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as folder:
     extra = '# keep this\nEXTRA="$(touch should-never-run)"\n'
     env.write_text(initial + extra)
     mail.write_text(mail.read_text() + '\n[accounts.work]\nemail = "work@example.com"\n')
-    result = wizard(root, "", "", "", "Д", "bad", "user@example.com", 'Пётр "Тест"', PASSWORD,
+    result = wizard(root, "", "", "", "Д", "bad", "user@example.com", 'Пётр "Тест"', PASSWORD, "",
                     "2", "http://bad", WEBHOOK, "да", "ДА")
     assert "Введите адрес целиком" in result and "Адрес входящего вебхука" in result
     assert (root / "docker-call").read_text().strip() == "compose up -d --build gateway"
@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert gmail[protocol]["sasl"]["plain"]["username"] == gmail["email"]
 
     before = (env.read_bytes(), mail.read_bytes())
-    result = wizard(root, "", "", "", "", "", "yes", "n")
+    result = wizard(root, "", "", "", "", "", "", "yes", "n")
     assert "Enter — оставить 123,456" in result
     assert (env.read_bytes(), mail.read_bytes()) == before
 
@@ -142,14 +142,14 @@ with tempfile.TemporaryDirectory() as folder:
     other = "  other:\n    extra:\n      group_policy: allowlist\n"
     existing = existing.replace("platforms:\n", "platforms:\n" + other)
     config.write_text(existing)
-    wizard(root, "да", "", "", "", "", "", "нет")
+    wizard(root, "да", "", "", "", "", "", "", "нет")
     assert config.read_text() == existing and env.read_bytes() == before[0]
-    result = wizard(root, "да", "", "", "", "", "", "да", "нет")
+    result = wizard(root, "да", "", "", "", "", "", "", "да", "нет")
     assert config.read_text() == existing.replace('group_policy: "open"', 'group_policy: "allowlist"')
     assert "docker compose up -d --build --force-recreate gateway" in result
     assert env.read_bytes() == before[0] and "Настройки сохранены" in result
 
-    wizard(root, "", "", "987", "", "3", "portal.example.com", "fake-oauth-id", "fake-oauth-secret",
+    wizard(root, "", "", "987", "", "", "3", "portal.example.com", "fake-oauth-id", "fake-oauth-secret",
            "fake-oauth-access", "fake-oauth-refresh", "y", "")
     settings = env.read_text()
     assert "BX24_MODE=oauth" in settings and "BX24_OAUTH_SERVER=https://portal.example.com" in settings
@@ -158,10 +158,19 @@ with tempfile.TemporaryDirectory() as folder:
     tokens = home / "bitrix24-token.json"
     tokens.write_text('{"refresh_token":"fake-oauth-rotated"}')
     docker.write_text("#!/bin/sh\nexit 1\n")
-    result = wizard(root, "", "", "", "", "3", "", "y", "y", status=1)
+    result = wizard(root, "", "", "", "", "", "3", "", "y", "y", status=1)
     assert "сохранённые токены OAuth" in result and "Не удалось запустить бота" in result
     assert "docker compose up -d --build gateway" in result
     assert env.read_text() == settings and "fake-oauth-rotated" in tokens.read_text()
+    result = wizard(root, "", "", "", "", "да", "second@example.org", "mail.example.org", "",
+                    "fake-archive $secret#1", "", "да", "нет")
+    assert "Второй ящик" in result and mail.read_bytes() == before[1]
+    archive = mail.with_name("archive.toml")
+    assert archive.stat().st_mode & 0o777 == 0o600 and "fake-archive" not in archive.read_text()
+    account = tomllib.loads(archive.read_text())["accounts"]["archive"]
+    assert account["imap"]["server"] == "imaps://mail.example.org:993"
+    assert account["imap"]["sasl"]["plain"]["username"] == "second@example.org"
+    assert "ARCHIVE_IMAP_PASSWORD='fake-archive $secret#1'" in env.read_text()
     env.write_text(settings + "GATEWAY_ALLOW_ALL_USERS=true\n")
     assert "GATEWAY_ALLOW_ALL_USERS" in wizard(root, status=1)
     print("PASS  interactive setup, cancellation, hidden input, optional accounts and reconfiguration")

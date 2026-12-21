@@ -101,6 +101,30 @@ with tempfile.TemporaryDirectory() as folder:
     for protocol in ("imap", "smtp"):
         assert accounts["gmail"][protocol]["sasl"]["plain"]["username"] == GMAIL["GMAIL_ADDRESS"]
 
+    # Adding a second IMAP account must leave the default Gmail login untouched.
+    archive = mail.with_name("archive.toml")
+    primary = mail.read_bytes()
+    second = {"ARCHIVE_ADDRESS": "custom@example.test", "ARCHIVE_IMAP_HOST": "imap.example.test:1993",
+              "ARCHIVE_IMAP_USERNAME": "custom-user", "ARCHIVE_IMAP_PASSWORD": "fake-custom-password"}
+    assert "ARCHIVE_IMAP_PASSWORD" in run(root, {"ARCHIVE_ADDRESS": second["ARCHIVE_ADDRESS"]}, succeeds=False)
+    assert "ARCHIVE_IMAP_HOST" in run(root, {**second, "ARCHIVE_IMAP_HOST": "imap.gmail.com"}, succeeds=False)
+    assert not archive.exists()
+    run(root, second)
+    assert mail.read_bytes() == primary and second["ARCHIVE_IMAP_PASSWORD"] not in archive.read_text()
+    saved = tomllib.loads(archive.read_text())["accounts"]
+    assert set(saved) == {"archive"} and saved["archive"]["email"] == second["ARCHIVE_ADDRESS"]
+    imap = saved["archive"]["imap"]
+    assert imap["server"] == "imaps://imap.example.test:1993"
+    assert imap["sasl"]["plain"]["username"] == "custom-user"
+    assert imap["sasl"]["plain"]["password"]["command"] == "printenv ARCHIVE_IMAP_PASSWORD"
+    listing = subprocess.check_output(["himalaya", "-c", archive, "--json", "account", "list"])
+    assert b'"archive"' in listing and b'"gmail"' not in listing
+    original = archive.read_bytes()
+    assert "ARCHIVE_IMAP_PASSWORD" in run(root, {"ARCHIVE_IMAP_HOST": "other.example.test"}, succeeds=False)
+    run(root, {"ARCHIVE_IMAP_PASSWORD": "fake-new-secret"})
+    assert archive.read_bytes() == original and mail.read_bytes() == primary
+    assert "ARCHIVE_IMAP_PASSWORD=fake-new-secret" in env.read_text()
+
     run(root, OAUTH)
     assert "BX24_OAUTH_SERVER=https://portal.example.org" in env.read_text()
     assert "BX24_REFRESH_TOKEN=fake-refresh" in env.read_text()

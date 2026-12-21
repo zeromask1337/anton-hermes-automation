@@ -58,9 +58,9 @@ docker compose logs -f gateway
 
 Изменение и удаление данных в Битрикс24, а также отправка писем через `himalaya ... send` требуют подтверждения. Одобренный черновик выполняется без повторного запроса. Перед созданием записи нужно сначала прочитать данные того же типа. Если Jev недоступен, Hermes переходит в режим обычного чата и по-прежнему запрашивает подтверждение на запись. Журнал действий хранится в `data/hermes/jev/audit.jsonl`.
 
-### Локальные копии Gmail
+### Копии писем из второго ящика
 
-После подключения Gmail можно [сохранить письма с вложениями на диск](docs/onboarding.md#локальные-копии-писем). Каждый файл `.eml` остаётся в папке `data/hermes/mail-archive/` на компьютере. Скрипт использует аккаунт из мастера настройки.
+Gmail остаётся основным аккаунтом. Чтобы [сохранить письма с вложениями из второго ящика](docs/onboarding.md#второй-ящик-и-локальные-копии), выберите «Настроить второй ящик» в мастере. Навык `mail-archive` подключается только к указанному серверу IMAP и сохраняет файлы `.eml` в `data/hermes/mail-archive/` на компьютере.
 
 ### Битрикс24
 
@@ -110,6 +110,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 | `docker-compose.yml` | Основной сервис `gateway` и дополнительный профиль `dashboard`. Образ `anton-hermes:local` собирается из `Dockerfile` |
 | `config/hermes-config.yaml` | Шаблон настроек Hermes, включая модель и провайдера |
 | `config/himalaya/config.example.toml` | Шаблон настроек Gmail для himalaya. Копируется в `data/hermes/.config/himalaya/config.toml` |
+| `skills/mail-archive/` | Локальные копии из второго ящика. Мастер создаёт отдельный файл `data/hermes/.config/himalaya/archive.toml` |
 | `skills/himalaya-gmail/` | Навык Hermes для чтения, поиска, подготовки и отправки писем через himalaya v3. Копируется в `data/hermes/skills/` |
 | `skills/bitrix24-mcp/` | Навык для работы с CRM, задачами, чатами и сотрудниками через MCP-сервер `mcp-b24`. Настройки находятся в `mcp_servers.bitrix24` в файле `config/hermes-config.yaml` |
 | `scripts/onboard.py` | [Мастер настройки](docs/onboarding.md) с возможностью запустить бота |

@@ -12,7 +12,7 @@ import shlex
 import subprocess
 from typing import TypeVar
 
-CONFIG = "/opt/data/.config/himalaya/config.toml"
+HIMALAYA = ["himalaya", "-c", "/opt/data/.config/himalaya/config.toml", "--account", "gmail", "--json"]
 ALL_MAIL = "[Gmail]/Вся почта"
 WORKERS = 4
 Envelope = dict[str, object]
@@ -23,11 +23,10 @@ class MailError(RuntimeError):
     pass
 
 
-def run_himalaya(*args: str, account: str = "gmail", commands: bytes | None = None) -> bytes:
+def _run(*args: str, commands: bytes | None = None) -> bytes:
     try:
         result = subprocess.run(
-            ["himalaya", "-c", CONFIG, "--account", account, "--json", *args],
-            input=commands, capture_output=True, timeout=120
+            [*HIMALAYA, *args], input=commands, capture_output=True, timeout=120
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MailError(f"Himalaya {args[0]} failed ({type(exc).__name__})") from exc
@@ -40,20 +39,20 @@ def run_himalaya(*args: str, account: str = "gmail", commands: bytes | None = No
     return result.stdout
 
 
-def validate_mailbox(mailbox: str) -> None:
+def _validate_mailbox(mailbox: str) -> None:
     if any(c in mailbox for c in "\r\n\0"):
         raise MailError("Invalid mailbox")
 
 
 def search(query: str, mailbox: str = ALL_MAIL) -> dict[str, Envelope]:
     """Deduplicate by UID within one mailbox, following the server's actual page tokens."""
-    validate_mailbox(mailbox)
+    _validate_mailbox(mailbox)
     envelopes: dict[str, Envelope] = {}
     seen: set[str] = set()
     page: list[str] = []
     while True:
-        data = json.loads(run_himalaya("envelope", "search", query, "--mailbox", mailbox,
-                                       "--page-size", "1000", *page))
+        data = json.loads(_run("envelope", "search", query, "--mailbox", mailbox,
+                               "--page-size", "1000", *page))
         if not isinstance(data, dict) or data.get("errors") or not isinstance(data.get("envelopes"), list):
             raise MailError("Incomplete Gmail search")
         for row in data["envelopes"]:
@@ -91,13 +90,13 @@ def batches(envelopes: Mapping[str, Envelope]) -> Iterator[list[str]]:
         yield batch
 
 
-def _read(group: list[list[str]], mailbox: str, account: str, parse: Callable[[bytes], T]) -> dict[str, T]:
+def _read(group: list[list[str]], mailbox: str, parse: Callable[[bytes], T]) -> dict[str, T]:
     # A piped REPL returns one JSON line per request and reuses the authenticated client.
     commands = "".join(
         f"imap fetch {','.join(batch)} --mailbox {shlex.quote(mailbox)} --body\n"
         for batch in group
     )
-    lines = run_himalaya("repl", account=account, commands=commands.encode()).splitlines()
+    lines = _run("repl", commands=commands.encode()).splitlines()
     if len(lines) != len(group):
         raise MailError("Incomplete Himalaya session")
     parsed: dict[str, T] = {}
@@ -130,9 +129,9 @@ def _read(group: list[list[str]], mailbox: str, account: str, parse: Callable[[b
 
 
 def read_many(envelopes: Mapping[str, Envelope], parse: Callable[[bytes], T],
-              mailbox: str = ALL_MAIL, *, account: str = "gmail") -> dict[str, T]:
+              mailbox: str = ALL_MAIL) -> dict[str, T]:
     """Map a local MIME parser over batches. Missing UIDs stay absent from the result."""
-    validate_mailbox(mailbox)
+    _validate_mailbox(mailbox)
     if any(not re.fullmatch(r"[1-9][0-9]*", uid) for uid in envelopes):
         raise MailError("Invalid UID")
     requests = list(batches(envelopes))
@@ -141,6 +140,6 @@ def read_many(envelopes: Mapping[str, Envelope], parse: Callable[[bytes], T],
     groups = [requests[i::n] for i in range(n)]
     result: dict[str, T] = {}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        for rows in pool.map(lambda group: _read(group, mailbox, account, parse), groups):
+        for rows in pool.map(lambda group: _read(group, mailbox, parse), groups):
             result.update(rows)
     return result
