@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from hermes_cli.plugins import discover_plugins, invoke_hook
-from imap_fixture import ARCHIVE, mailbox
+from imap_fixture import ARCHIVE, mailbox, receipt
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, profile_scope
@@ -177,6 +177,49 @@ def bulk_flow():
     print("PASS  Real Himalaya pagination, concurrent read-only sessions, missing mail and failure reporting")
 
 
+def archive_flow():
+    cmd = [sys.executable, str(Path(HELPER).with_name("archive.py"))]
+    with mailbox(501) as imap:
+        trial = json.loads(subprocess.check_output([*cmd, "--limit", "2"], timeout=15))
+        folder = Path(trial["directory"])
+        assert folder.parent == HOME / "mail-archive"
+        assert trial["saved"] == 2 and sorted(imap.reads[0]) == [500, 501]
+        report = json.loads(subprocess.check_output(cmd, timeout=30))
+        assert report["saved"] == 499 and report["skipped"] == 2 and not report["missing"]
+        assert set(imap.selections) == {'"[Gmail]/All Mail"'}
+        assert sorted(uid for batch in imap.reads for uid in batch) == list(range(1, 502))
+        assert (folder / "12.eml").read_bytes() == receipt(12)
+        assert (folder / "12.eml").stat().st_mode & 0o077 == 0
+        assert len(list(folder.iterdir())) == 501
+        imap.reads.clear()
+        assert json.loads(subprocess.check_output(cmd, timeout=15))["skipped"] == 501
+        assert not imap.reads
+        config = HOME / ".config/himalaya/config.toml"
+        config.write_text(config.read_text().replace('username = "demo"', 'username = "other"'))
+        other = json.loads(subprocess.check_output([*cmd, "--limit", "1"], timeout=15))
+        assert other["directory"] != str(folder) and other["saved"] == 1
+
+    with mailbox(2, "no-all") as imap:
+        failed = subprocess.run(cmd, capture_output=True, timeout=15)
+        assert failed.returncode and b"--mailbox" in failed.stderr and not imap.reads
+        inbox = [*cmd, "--mailbox", "INBOX", "--out", "/opt/data/custom"]
+        imap.failure = "wrong-size"
+        failed = subprocess.run(inbox, capture_output=True, timeout=15)
+        assert failed.returncode and not list((HOME / "custom").rglob("*.eml"))
+        imap.failure = "missing"
+        partial = subprocess.run(inbox, capture_output=True, timeout=15)
+        assert partial.returncode and json.loads(partial.stdout)["missing"] == 1
+        imap.failure = ""
+        report = json.loads(subprocess.check_output(inbox, timeout=15))
+        assert report["saved"] == report["skipped"] == 1 and not report["missing"]
+        assert set(imap.selections) == {"INBOX"}
+        conflict = Path(report["directory"]) / "1.eml"
+        conflict.write_bytes(b"local edit")
+        failed = subprocess.run(inbox, capture_output=True, timeout=15)
+        assert failed.returncode and b"conflicts" in failed.stderr and conflict.read_bytes() == b"local edit"
+    print("PASS  Local EML copies, account isolation, retries and read-only mailbox discovery")
+
+
 def agent_flow():
     from run_agent import AIAgent
 
@@ -227,6 +270,7 @@ if __name__ == "__main__":
                 subprocess.run([sys.executable, "tests/approvals.py", phase], check=True, timeout=30)
             assert Provider.decisions.count(BAD_CLASSIFICATION) == 1
             bulk_flow()
+            archive_flow()
             agent_flow()
         finally:
             server.shutdown()

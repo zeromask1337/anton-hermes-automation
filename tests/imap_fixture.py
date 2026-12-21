@@ -32,6 +32,7 @@ def receipt(uid: int) -> bytes:
     elif uid == 12:
         msg.set_content("Receipt attached")
         msg.add_attachment("Receipt from Example #12345\nAmount paid: $500", filename="receipt.txt")
+        msg.set_boundary("fixture-boundary")
     else:
         msg.set_content({
             13: "Возврат прихода\nООО «Магазин»\nИтого 60,00",
@@ -78,6 +79,10 @@ class Handler(StreamRequestHandler):
                 pass
             elif cmd == "CAPABILITY":
                 self.send("* CAPABILITY " + caps)
+            elif cmd == 'LIST "" "*"':
+                self.send('* LIST (\\Inbox) "/" INBOX')
+                if db.failure != "no-all":
+                    self.send('* LIST (\\All) "/" "[Gmail]/All Mail"')
             elif cmd.startswith("SELECT "):
                 db.selections.append(cmd[7:])
                 self.send("* FLAGS (\\Seen)")
@@ -122,6 +127,10 @@ class Handler(StreamRequestHandler):
                         self.send(f'* {uid} FETCH (UID {uid} ENVELOPE ("Sat, 1 Jan 2022 00:00:00 +0000" '
                                   f'"Order {uid}" NIL NIL NIL NIL NIL NIL NIL "<{uid}@example.test>") '
                                   f'FLAGS () RFC822.SIZE {db.message_size} INTERNALDATE "01-Jan-2022 00:00:00 +0000")')
+                elif "RFC822.SIZE" in match[2]:
+                    for uid in uids:
+                        size = len(receipt(uid)) + int(db.failure == "wrong-size")
+                        self.send(f"* {uid} FETCH (UID {uid} RFC822.SIZE {size})")
                 else:
                     db.unexpected.append(cmd)
             elif cmd == "LOGOUT":

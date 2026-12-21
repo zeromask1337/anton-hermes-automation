@@ -1,15 +1,30 @@
 ---
 name: himalaya-gmail
-description: "Read, search, analyze, draft and send Gmail with Himalaya v3. Includes bulk reads and receipt frequency by merchant (чеки, частые покупки). Supersedes the bundled v1 himalaya skill."
+description: "Read, search, analyze, export local .eml copies, draft and send Gmail with Himalaya v3. Includes bulk reads and receipt frequency by merchant (чеки, частые покупки). Supersedes the bundled v1 himalaya skill."
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   hermes:
     tags: [email, gmail, himalaya, imap]
 ---
 
 # Gmail via himalaya v3
 
-Use the installed v3 CLI. The terminal has a different HOME, so pass `-c /opt/data/.config/himalaya/config.toml --account gmail` on every Himalaya invocation. The helper below already does this.
+Use the installed v3 CLI. The terminal has a different HOME, so pass `-c /opt/data/.config/himalaya/config.toml --account gmail` on every Himalaya invocation. The helpers below already do this.
+
+## Local copies of email
+
+Use this only when the user requests local files («сохрани письма на диск»). Clarify an ambiguous request to “archive” before acting. A local export leaves Gmail labels, folders and read flags alone. Never move or delete the originals as part of an export.
+
+For a three-message trial run
+
+```sh
+python3 /opt/data/skills/himalaya-gmail/scripts/archive.py --limit 3
+```
+
+- Default scope is Gmail All Mail, including inbox, sent and previously archived messages. It discovers the folder by role, in any language. Use `--mailbox INBOX` or a specific mailbox for a narrower request. Omit `--limit` only for a requested full export. A limit selects the highest UIDs, including messages already copied.
+- Use the configured `gmail` account. `--account` takes a configured IMAP account name, never an address or password. The helper uses the wizard's plain SASL username to separate accounts.
+- Files include attachments. The returned `directory` under `/opt/data/mail-archive/` maps to `data/hermes/mail-archive/` on the host. Keep any custom `--out` under `/opt/data/` for persistence. Do not print or upload message contents.
+- Report the directory and saved, skipped and missing counts. A nonzero exit means the export is incomplete. Rerunning skips existing copies of the expected size. Preserve conflicting files and report errors.
 
 ## Receipt frequency
 
