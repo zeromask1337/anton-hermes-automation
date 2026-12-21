@@ -32,6 +32,7 @@ def receipt(uid: int) -> bytes:
     elif uid == 12:
         msg.set_content("Receipt attached")
         msg.add_attachment("Receipt from Example #12345\nAmount paid: $500", filename="receipt.txt")
+        msg.set_boundary("fixture-boundary")
     else:
         msg.set_content({
             13: "Возврат прихода\nООО «Магазин»\nИтого 60,00",
@@ -47,6 +48,7 @@ class Mailbox(ThreadingTCPServer):
     def __init__(self, count: int, failure: str, message_size: int):
         super().__init__(("127.0.0.1", 0), Handler)
         self.count = count
+        self.connections = 0
         self.failure = failure
         self.message_size = message_size
         self.searches: list[str] = []
@@ -64,6 +66,7 @@ class Handler(StreamRequestHandler):
         self.wfile.write((line + "\r\n").encode())
 
     def handle(self):
+        self.server.connections += 1
         caps = "IMAP4rev1 AUTH=PLAIN SASL-IR"
         self.send(f"* OK [CAPABILITY {caps}] ready")
         db = self.server
@@ -122,6 +125,10 @@ class Handler(StreamRequestHandler):
                         self.send(f'* {uid} FETCH (UID {uid} ENVELOPE ("Sat, 1 Jan 2022 00:00:00 +0000" '
                                   f'"Order {uid}" NIL NIL NIL NIL NIL NIL NIL "<{uid}@example.test>") '
                                   f'FLAGS () RFC822.SIZE {db.message_size} INTERNALDATE "01-Jan-2022 00:00:00 +0000")')
+                elif "RFC822.SIZE" in match[2]:
+                    for uid in uids:
+                        size = len(receipt(uid)) + int(db.failure == "wrong-size")
+                        self.send(f"* {uid} FETCH (UID {uid} RFC822.SIZE {size})")
                 else:
                     db.unexpected.append(cmd)
             elif cmd == "LOGOUT":
@@ -135,15 +142,17 @@ class Handler(StreamRequestHandler):
 
 
 @contextmanager
-def mailbox(count: int, failure: str = "", *, message_size: int = 500):
+def mailbox(count: int, failure: str = "", *, message_size: int = 500, archive: bool = False):
     with Mailbox(count, failure, message_size) as server:
-        path = Path("/opt/data/.config/himalaya/config.toml")
-        path.write_text(f"""[accounts.gmail]
-default = true
-email = "demo@example.test"
+        path = Path("/opt/data/.config/himalaya") / ("archive.toml" if archive else "config.toml")
+        account = "archive" if archive else "gmail"
+        password = 'command = "printenv ARCHIVE_IMAP_PASSWORD"' if archive else 'raw = "dummy"'
+        path.write_text(f"""[accounts.{account}]
+default = {"false" if archive else "true"}
+email = "{account}@example.test"
 imap.server = "imap://127.0.0.1:{server.server_address[1]}"
-imap.sasl.plain.username = "demo"
-imap.sasl.plain.password.raw = "dummy"
+imap.sasl.plain.username = "{account}"
+imap.sasl.plain.password.{password}
 """)
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         try:

@@ -1,5 +1,5 @@
 {
-  "include": ["plugins/jev-router", "scripts/onboard*.py", "skills/himalaya-gmail/scripts", "tests"],
+  "include": ["plugins/jev-router", "scripts/onboard*.py", "skills/himalaya-gmail/scripts", "skills/mail-archive/scripts", "tests"],
   "extraPaths": ["/opt/hermes"],
   "typeCheckingMode": "basic"
 }

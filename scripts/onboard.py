@@ -21,6 +21,8 @@ ENV = ROOT / ".env"
 HOME = ROOT / "data/hermes"
 CONFIG = HOME / "config.yaml"
 MAIL = HOME / ".config/himalaya/config.toml"
+ARCHIVE = MAIL.with_name("archive.toml")
+ARCHIVE_KEYS = ("ARCHIVE_ADDRESS", "ARCHIVE_IMAP_HOST", "ARCHIVE_IMAP_USERNAME", "ARCHIVE_IMAP_PASSWORD")
 GMAIL_KEYS = ("GMAIL_ADDRESS", "GMAIL_DISPLAY_NAME", "GMAIL_APP_PASSWORD")
 OAUTH_KEYS = ("BX24_DOMAIN", "BX24_CLIENT_ID", "BX24_CLIENT_SECRET", "BX24_ACCESS_TOKEN", "BX24_REFRESH_TOKEN")
 
@@ -73,7 +75,7 @@ def update_env(text: str, changes: dict[str, str]) -> str:
     lines = text.splitlines()
     for key, value in changes.items():
         # В одинарных кавычках Compose сохраняет знак доллара без подстановки переменных.
-        literal = f"'{value}'" if "$" in value or "#" in value else value
+        literal = f"'{value}'" if "$" in value or "#" in value or " " in value else value
         assignment = f"{key}={literal}"
         for index, line in enumerate(lines):
             if re.match(rf"\s*(?:export\s+)?{key}\s*=", line):
@@ -177,6 +179,59 @@ def gmail_config(inputs: Inputs, original: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def archive_config(inputs: Inputs, original: str, changes: dict[str, str]) -> str:
+    # Отдельный файл не содержит аккаунта Gmail и не меняет его настройки.
+    def saved(key: str) -> str:
+        for line in original.splitlines():
+            field, _, raw = line.partition("=")
+            if field.strip() == key:
+                value = json.loads(raw)
+                return value if isinstance(value, str) else ""
+        return ""
+
+    def render(address: str, server: str, username: str) -> str:
+        return ("[accounts.archive]\n"
+                f"email = {json.dumps(address, ensure_ascii=False)}\n"
+                f"imap.server = {json.dumps(server, ensure_ascii=False)}\n"
+                f"imap.sasl.plain.username = {json.dumps(username, ensure_ascii=False)}\n"
+                'imap.sasl.plain.password.command = "printenv ARCHIVE_IMAP_PASSWORD"\n')
+
+    try:
+        old_address, old_server, old_user = saved("email"), saved("imap.server"), saved("imap.sasl.plain.username")
+    except ValueError:
+        sys.exit("Проверьте настройки в archive.toml.")
+    if original and original != render(old_address, old_server, old_user):
+        sys.exit("В archive.toml есть ручные изменения. Настройте второй ящик вручную или пропустите этот шаг.")
+
+    address = inputs.field("ARCHIVE_ADDRESS", "Адрес второго ящика", r"[^\s@]+@[^\s@]+\.[^\s@]+",
+                           "Введите полный адрес почты.", configured=old_address,
+                           detail="Локальные копии будут создаваться только для этого ящика.")
+    host = inputs.field("ARCHIVE_IMAP_HOST", "Сервер IMAP с TLS",
+                        r"[a-zA-Z0-9][a-zA-Z0-9.-]*(?::[1-9][0-9]{0,4})?",
+                        "Укажите имя сервера, например imap.example.org или imap.example.org:993.",
+                        configured=old_server.removeprefix("imaps://"),
+                        detail="Уточните у провайдера адрес сервера входящей почты. По умолчанию порт 993.")
+    if ":" not in host:
+        host += ":993"
+    port = host.rpartition(":")[2]
+    if re.fullmatch(r"[0-9]{1,5}", port) and int(port) > 65535:
+        inputs.errors.append("ARCHIVE_IMAP_HOST — порт должен быть от 1 до 65535.")
+    if host.partition(":")[0].lower().rstrip(".") in ("imap.gmail.com", "imap.googlemail.com"):
+        inputs.errors.append("ARCHIVE_IMAP_HOST — укажите сервер второго ящика, отличный от Gmail.")
+    server = f"imaps://{host}"
+    same = address == old_address and server == old_server
+    username = inputs.field("ARCHIVE_IMAP_USERNAME", "Логин IMAP", r"\S+", "Введите логин без пробелов.",
+                            configured=old_user if same else address,
+                            detail="Обычно это адрес почты. Если провайдер выдал другой логин, введите его.")
+    password = inputs.field("ARCHIVE_IMAP_PASSWORD", "Пароль второго ящика", r"""[^'"\\]+""",
+                            "Введите пароль одной строкой без кавычек и обратной косой черты.",
+                            secret=True, keep=same and username == old_user,
+                            detail="Используйте пароль для IMAP, выданный вашим почтовым провайдером.")
+    if password != inputs.current.get("ARCHIVE_IMAP_PASSWORD"):
+        changes["ARCHIVE_IMAP_PASSWORD"] = password
+    return render(address, server, username)
+
+
 def bitrix_mode(inputs: Inputs, cached: bool) -> str:
     if inputs.ui:
         methods = ("Пропустить", "Входящий вебхук") if cached else ("Пропустить", "Входящий вебхук", "Приложение OAuth")
@@ -277,6 +332,17 @@ def configure(ui: Wizard | None, *, launch: bool = False) -> tuple[list[str], bo
                    detail="Создайте пароль приложения для Gmail в аккаунте Google.\n"
                           "Вставьте все 16 символов. Обычный пароль от почты не подходит.")
 
+    if ui:
+        archive = ui.yes("Подключить второй ящик для локальных копий?",
+                         "Для копирования писем нужен IMAP. Gmail остаётся отдельным аккаунтом.",
+                         ("Пропустить", "Настроить второй ящик"))
+    else:
+        archive = any(os.environ.get(key) for key in ARCHIVE_KEYS)
+    archive_mail = original_archive = None
+    if archive:
+        original_archive = ARCHIVE.read_text() if ARCHIVE.exists() else None
+        archive_mail = archive_config(inputs, original_archive or "", changes)
+
     mode = bitrix_mode(inputs, (HOME / "bitrix24-token.json").exists())
     host = r"(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]+)?"
     if mode and mode != current.get("BX24_MODE"):
@@ -302,13 +368,16 @@ def configure(ui: Wizard | None, *, launch: bool = False) -> tuple[list[str], bo
         credential("BX24_REFRESH_TOKEN", "Токен обновления (REFRESH_ID)", detail=app, keep=same_portal)
 
     if inputs.errors:
-        sys.exit("Проверьте переменные окружения или .env. Файлы не изменены.\n" + "\n".join(inputs.errors))
+        hint = "" if ui else "Проверьте переменные окружения или .env. "
+        sys.exit(hint + "Файлы не изменены.\n" + "\n".join(inputs.errors))
     if ui:
         ui.step = 3
         summary = [f"Telegram     {ids}"]
         if config != source_config:
             summary.append("Доступ       allowlist для личных сообщений и групп")
         summary.append("Gmail        " + ("обновить настройки" if mail else "без изменений"))
+        if archive:
+            summary.append("Второй ящик  обновить настройки IMAP")
         summary.append("Битрикс24    " + {"": "без изменений", "webhook": "входящий вебхук", "oauth": "OAuth"}[mode])
         if not ui.yes("Сохранить настройки на этом компьютере?", "\n".join(summary),
                       ("Нет, отменить настройку", "Да, сохранить настройки")):
@@ -320,6 +389,8 @@ def configure(ui: Wizard | None, *, launch: bool = False) -> tuple[list[str], bo
         sys.exit("Файл config.yaml изменился во время настройки. Запустите мастер ещё раз.")
     if mail is not None and (MAIL.read_text() if MAIL.exists() else None) != original_mail:
         sys.exit("Настройки Gmail изменились во время настройки. Запустите мастер ещё раз.")
+    if archive and (ARCHIVE.read_text() if ARCHIVE.exists() else None) != original_archive:
+        sys.exit("Настройки второго ящика изменились. Запустите мастер ещё раз.")
     subprocess.run(["bash", "scripts/init.sh"], cwd=ROOT, check=True, umask=0o077, stdout=subprocess.DEVNULL)
     start = ["docker", "compose", "up", "-d", "--build"]
     if config != source_config:
@@ -332,6 +403,8 @@ def configure(ui: Wizard | None, *, launch: bool = False) -> tuple[list[str], bo
     ENV.chmod(0o600)
     if mail is not None and mail != original_mail:
         save(MAIL, mail)
+    if archive_mail is not None and archive_mail != original_archive:
+        save(ARCHIVE, archive_mail)
     if ui:
         ui.step = 4
         launch = ui.yes("Запустить бота в Docker?",
@@ -342,6 +415,8 @@ def configure(ui: Wizard | None, *, launch: bool = False) -> tuple[list[str], bo
         services = ["Telegram (allowlist)", "OpenCode Go"]
         if gmail:
             services.append("Gmail")
+        if archive:
+            services.append("второй ящик (IMAP)")
         if mode:
             services.append(f"Битрикс24 ({mode})")
         print("Проверен формат настроек для " + ", ".join(services) + ". Подключения ещё не проверены.")

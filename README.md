@@ -58,6 +58,12 @@ docker compose logs -f gateway
 
 Изменение и удаление данных в Битрикс24, а также отправка писем через `himalaya ... send` требуют подтверждения. Одобренный черновик выполняется без повторного запроса. Перед созданием записи нужно сначала прочитать данные того же типа. Если Jev недоступен, Hermes переходит в режим обычного чата и по-прежнему запрашивает подтверждение на запись. Журнал действий хранится в `data/hermes/jev/audit.jsonl`.
 
+### Копии писем из второго ящика
+
+Gmail остаётся основным аккаунтом. Чтобы [сохранить письма с вложениями из второго ящика](docs/onboarding.md#второй-ящик-и-локальные-копии), выберите «Настроить второй ящик» в мастере. Навык `mail-archive` подключается только к указанному серверу IMAP и сохраняет файлы `.eml` в `data/hermes/mail-archive/` на компьютере.
+
+После пробной выгрузки можно включить [фоновое копирование](docs/onboarding.md#фоновое-копирование) командой `docker compose --profile mail-sync up -d --build mail-sync`. Сервис сразу скопирует все входящие второго ящика и продолжит проверять их каждые 15 минут. Чтобы остановить его, выполните `docker compose --profile mail-sync stop mail-sync`.
+
 ### Битрикс24
 
 Сервер `mcp-b24` работает через стандартные потоки ввода и вывода (stdio). Выберите один из двух способов авторизации и укажите параметры в `.env`.
@@ -106,6 +112,7 @@ docker compose --profile dashboard up -d dashboard   # http://127.0.0.1:9119
 | `docker-compose.yml` | Основной сервис `gateway` и дополнительный профиль `dashboard`. Образ `anton-hermes:local` собирается из `Dockerfile` |
 | `config/hermes-config.yaml` | Шаблон настроек Hermes, включая модель и провайдера |
 | `config/himalaya/config.example.toml` | Шаблон настроек Gmail для himalaya. Копируется в `data/hermes/.config/himalaya/config.toml` |
+| `skills/mail-archive/` | Локальные копии из второго ящика. Мастер создаёт отдельный файл `data/hermes/.config/himalaya/archive.toml` |
 | `skills/himalaya-gmail/` | Навык Hermes для чтения, поиска, подготовки и отправки писем через himalaya v3. Копируется в `data/hermes/skills/` |
 | `skills/bitrix24-mcp/` | Навык для работы с CRM, задачами, чатами и сотрудниками через MCP-сервер `mcp-b24`. Настройки находятся в `mcp_servers.bitrix24` в файле `config/hermes-config.yaml` |
 | `scripts/onboard.py` | [Мастер настройки](docs/onboarding.md) с возможностью запустить бота |

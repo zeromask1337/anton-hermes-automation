@@ -26,6 +26,36 @@ services:
     ports:
       - "127.0.0.1:9120:9120"
 
+  # Opt-in, one-way sync. Keep the primary account and gateway secrets out of this service.
+  mail-sync:
+    profiles: ["mail-sync"]
+    image: anton-hermes:local
+    build: .
+    user: "${HERMES_UID:-10000}:${HERMES_GID:-10000}"
+    init: true
+    restart: unless-stopped
+    entrypoint: ["python3", "-u", "/opt/archive.py"]
+    command: ["--interval", "${ARCHIVE_SYNC_SECONDS:-900}", "--mailbox", "${ARCHIVE_SYNC_MAILBOX:-INBOX}"]
+    environment:
+      ARCHIVE_IMAP_PASSWORD: ${ARCHIVE_IMAP_PASSWORD:-}
+      HOME: /tmp
+    # The upstream image makes /opt/data private to its own UID.
+    tmpfs:
+      - /opt/data:mode=0755
+    volumes:
+      - ./skills/mail-archive/scripts/archive.py:/opt/archive.py:ro
+      - type: bind
+        source: ./data/hermes/.config/himalaya/archive.toml
+        target: /opt/data/.config/himalaya/archive.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/hermes/mail-archive
+        target: /opt/data/mail-archive
+        bind:
+          create_host_path: false
+
   # Opt-in web dashboard: docker compose --profile dashboard up -d dashboard
   # Needs HERMES_DASHBOARD_BASIC_AUTH_* in .env (image refuses unauthenticated non-loopback binds).
   # Published on 127.0.0.1 only; reach it remotely via ssh -L 9119:localhost:9119.
